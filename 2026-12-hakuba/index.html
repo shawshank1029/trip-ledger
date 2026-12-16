@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>白馬 分帳 2026</title>
+    <meta name="description" content="白馬 分帳 2026" />
+    <meta name="theme-color" content="#f6f0e6" />
+    <meta name="color-scheme" content="light" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="白馬 分帳 2026" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="../apple-touch-icon.png" sizes="180x180" />
+    <link rel="icon" href="../icons/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="stylesheet" href="../styles.css" />
+  </head>
+  <body class="page-trip" data-slug="2026-12-hakuba" data-trips="../trips.json">
+    <header class="topbar">
+      <a class="back" href="../">← 列表</a>
+      <h1>白馬 分帳 2026</h1>
+    </header>
+    <div id="stage">
+      <iframe
+        id="ledger"
+        title="白馬 分帳 2026"
+        src="https://script.google.com/macros/s/AKfycbzlb2RkqSPSajVsRmzDP_BO7n4NN5J8_hES9FTNTRbaNt3khM_NF7Ji-8ThyetdKqfK/exec"
+        data-ledger-url="https://script.google.com/macros/s/AKfycbzlb2RkqSPSajVsRmzDP_BO7n4NN5J8_hES9FTNTRbaNt3khM_NF7Ji-8ThyetdKqfK/exec"
+        allow="camera; clipboard-write"
+        referrerpolicy="strict-origin-when-cross-origin"
+      ></iframe>
+      <p id="loading" role="status">旅帳載入中</p>
+    </div>
+    <section id="install-bar" class="bar" hidden>
+      <button type="button" id="add-home" class="action">加入主畫面</button>
+    </section>
+    <section id="safari-bar" class="bar safari-bar" hidden aria-labelledby="safari-title">
+      <h2 id="safari-title">請改用 Safari</h2>
+      <p id="safari-status" role="status"></p>
+      <a id="open-safari" class="action">用 Safari 打開</a>
+      <ol>
+        <li>若按鈕沒有反應，點 App 內瀏覽器的選單。</li>
+        <li>選擇「在 Safari 開啟」或「用瀏覽器打開」。</li>
+        <li>回到 Safari 的同一個連結後，再加入主畫面。</li>
+      </ol>
+    </section>
+    <dialog id="add-dialog" aria-labelledby="add-dialog-title">
+      <h2 id="add-dialog-title">加入主畫面</h2>
+      <p>iPhone 不能由網頁直接加入主畫面。請在 Safari 依序操作：</p>
+      <ol>
+        <li>點底部「分享」（方框與向上箭頭）。</li>
+        <li>點「加入主畫面」。</li>
+        <li>若出現「打開為網頁 App」，請保持開啟。</li>
+        <li>名稱是「白馬 分帳 2026」時，點右上角「加入」。</li>
+      </ol>
+      <button type="button" id="close-dialog" class="action">知道了</button>
+    </dialog>
+    <noscript>
+      <section class="bar">
+        <p>請用 Safari 底部的「分享」，再點「加入主畫面」。若出現「打開為網頁 App」，請保持開啟。</p>
+      </section>
+    </noscript>
+    <script type="module" src="../app.js"></script>
+  </body>
+</html>

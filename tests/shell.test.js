@@ -5,6 +5,8 @@ import {
   detectStandalone,
   isInAppBrowser,
   isRealSafari,
+  loadLedgerUrl,
+  resolveLedgerUrl,
   resolveShell,
   toSafariUrl,
 } from "../shell.js";
@@ -209,3 +211,75 @@ function trackHandoff() {
   });
   return { doc, win, iframe, events };
 }
+
+test("resolves the ledger URL from trips by slug", () => {
+  const trips = [
+    { slug: "2026-01-other", ledgerUrl: "https://example.com/other" },
+    {
+      slug: "2026-12-hakuba",
+      ledgerUrl:
+        "https://script.google.com/macros/s/AKfycbzlb2RkqSPSajVsRmzDP_BO7n4NN5J8_hES9FTNTRbaNt3khM_NF7Ji-8ThyetdKqfK/exec",
+    },
+  ];
+  assert.equal(
+    resolveLedgerUrl({
+      trips,
+      slug: "2026-12-hakuba",
+      fallback: "https://example.com/fallback",
+    }),
+    trips[1].ledgerUrl,
+  );
+});
+
+test("uses the data-attribute fallback when trips do not name the slug", async () => {
+  assert.equal(
+    resolveLedgerUrl({
+      trips: [],
+      slug: "2026-12-hakuba",
+      fallback: "https://example.com/from-data",
+    }),
+    "https://example.com/from-data",
+  );
+  assert.equal(
+    resolveLedgerUrl({
+      trips: [{ slug: "2026-12-hakuba", ledgerUrl: "http://example.com/insecure" }],
+      slug: "2026-12-hakuba",
+      fallback: "https://example.com/from-data",
+    }),
+    "https://example.com/from-data",
+  );
+  assert.equal(resolveLedgerUrl({ fallback: "http://example.com/nope" }), null);
+  assert.equal(resolveLedgerUrl({ fallback: "javascript:alert(1)" }), null);
+  assert.equal(resolveLedgerUrl({ fallback: "https://user:secret@example.com/a" }), null);
+
+  const offline = await loadLedgerUrl({
+    slug: "2026-12-hakuba",
+    tripsUrl: "../trips.json",
+    fallback: "https://example.com/from-data",
+    fetchImpl: async () => {
+      throw new Error("offline");
+    },
+  });
+  assert.equal(offline, "https://example.com/from-data");
+
+  const missing = await loadLedgerUrl({
+    slug: "2026-12-hakuba",
+    tripsUrl: "../trips.json",
+    fallback: "https://example.com/from-data",
+    fetchImpl: async () => ({ ok: false, json: async () => [] }),
+  });
+  assert.equal(missing, "https://example.com/from-data");
+});
+
+test("prefers the trips.json ledger URL over a different data attribute", async () => {
+  const url = await loadLedgerUrl({
+    slug: "2026-12-hakuba",
+    tripsUrl: "../trips.json",
+    fallback: "https://example.com/from-data",
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => [{ slug: "2026-12-hakuba", ledgerUrl: "https://example.com/from-trips" }],
+    }),
+  });
+  assert.equal(url, "https://example.com/from-trips");
+});

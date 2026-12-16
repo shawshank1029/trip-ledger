@@ -168,3 +168,141 @@ dialog p { margin: 0.55rem 0 0; }
 
 .noscript,
 noscript .bar p { margin: 0; }
+
+.list-header {
+  flex: none;
+  padding: calc(1rem + env(safe-area-inset-top)) 1rem 0.85rem;
+}
+
+.list-header h1 {
+  margin: 0;
+  font-size: 1.75rem;
+  line-height: 1.2;
+  font-weight: 700;
+}
+
+#trip-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.15rem 1rem 1rem;
+  -webkit-overflow-scrolling: touch;
+}
+
+#list-status,
+.empty {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+}
+
+.cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.cards li { margin: 0; }
+
+.trip-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "name badge"
+    "dates badge";
+  column-gap: 0.75rem;
+  row-gap: 0.15rem;
+  align-items: center;
+  min-height: 4.5rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--card);
+  color: inherit;
+  text-decoration: none;
+  box-shadow: 0 8px 24px rgba(42, 33, 28, 0.05);
+  touch-action: manipulation;
+}
+
+a.trip-card { cursor: pointer; }
+
+.trip-card:visited { color: inherit; }
+
+.trip-card:active { background: #f4ecdf; }
+
+.trip-name {
+  grid-area: name;
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.trip-dates {
+  grid-area: dates;
+  color: var(--muted);
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ended-label {
+  grid-area: badge;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.trip-card.ended {
+  background: transparent;
+  box-shadow: none;
+  opacity: 0.62;
+}
+
+.trip-card.ended .trip-name,
+.trip-card.ended .trip-dates,
+.trip-card.ended .ended-label {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: calc(44px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) 0.85rem 0 0.4rem;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+
+.back {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.5rem;
+  color: var(--red);
+  font-weight: 700;
+  text-decoration: none;
+  touch-action: manipulation;
+}
+
+.topbar h1 {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 1.0625rem;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.trip-card:focus-visible,
+.back:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+}

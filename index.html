@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>旅帳</title>
-    <meta name="description" content="把旅帳加入 iPhone 主畫面，用全螢幕開啟。" />
+    <title>我的旅帳</title>
+    <meta name="description" content="選擇一趟旅行，開啟分帳。加入 iPhone 主畫面後，從圖示回到這份清單。" />
     <meta name="theme-color" content="#f6f0e6" />
     <meta name="color-scheme" content="light" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -16,18 +16,13 @@
     <link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png" />
     <link rel="stylesheet" href="styles.css" />
   </head>
-  <body>
-    <h1 class="sr-only">旅帳</h1>
-    <div id="stage">
-      <iframe
-        id="ledger"
-        title="旅帳"
-        src="https://script.google.com/macros/s/AKfycbzlb2RkqSPSajVsRmzDP_BO7n4NN5J8_hES9FTNTRbaNt3khM_NF7Ji-8ThyetdKqfK/exec"
-        allow="camera; clipboard-write"
-        referrerpolicy="strict-origin-when-cross-origin"
-      ></iframe>
-      <p id="loading" role="status">旅帳載入中</p>
-    </div>
+  <body class="page-list">
+    <header class="list-header">
+      <h1>我的旅帳</h1>
+    </header>
+    <main id="trip-list">
+      <p id="list-status" role="status">行程載入中</p>
+    </main>
     <section id="install-bar" class="bar" hidden>
       <button type="button" id="add-home" class="action">加入主畫面</button>
     </section>
@@ -54,7 +49,7 @@
     </dialog>
     <noscript>
       <section class="bar">
-        <p>請用 Safari 底部的「分享」，再點「加入主畫面」。若出現「打開為網頁 App」，請保持開啟。</p>
+        <p>請開啟 JavaScript 以載入行程。加入主畫面時，用 Safari 底部的「分享」，再點「加入主畫面」。若出現「打開為網頁 App」，請保持開啟。</p>
       </section>
     </noscript>
     <script type="module" src="app.js"></script>

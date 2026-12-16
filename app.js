@@ -1,10 +1,11 @@
 import {
   HANDOFF_STORAGE_KEY,
-  LEDGER_URL,
   attemptSafariHandoff,
   detectStandalone,
+  loadLedgerUrl,
   resolveShell,
 } from "./shell.js";
+import { formatDateRange, isEnded, isValidSlug, resolveToday, sortTrips } from "./trips.js";
 
 const installBar = document.querySelector("#install-bar");
 const safariBar = document.querySelector("#safari-bar");
@@ -15,8 +16,7 @@ const openSafari = document.querySelector("#open-safari");
 const safariStatus = document.querySelector("#safari-status");
 const loading = document.querySelector("#loading");
 const ledger = document.querySelector("#ledger");
-
-if (ledger.getAttribute("src") !== LEDGER_URL) ledger.src = LEDGER_URL;
+const tripList = document.querySelector("#trip-list");
 
 const decision = resolveShell({
   ua: navigator.userAgent,
@@ -66,9 +66,75 @@ if (decision.attemptSafariRedirect && decision.safariUrl) {
   showSafariHelp("blocked", decision.safariUrl);
 }
 
-ledger.addEventListener("load", hideLoading);
-ledger.addEventListener("error", hideLoading);
-window.setTimeout(hideLoading, 12000);
+if (ledger) initLedger(ledger);
+if (tripList) initTripList(tripList);
+
+function initLedger(frame) {
+  frame.addEventListener("load", hideLoading);
+  frame.addEventListener("error", hideLoading);
+  window.setTimeout(hideLoading, 12000);
+  const fallback = frame.getAttribute("data-ledger-url") || frame.getAttribute("src") || "";
+  const slug = document.body.dataset.slug || "";
+  const tripsUrl = document.body.dataset.trips || "../trips.json";
+  loadLedgerUrl({ slug, tripsUrl, fallback }).then((url) => {
+    if (url && frame.getAttribute("src") !== url) frame.src = url;
+  });
+}
+
+function initTripList(container) {
+  const status = container.querySelector("#list-status");
+  fetch("./trips.json", { cache: "no-store" })
+    .then((response) => {
+      if (!response.ok) throw new Error("trips");
+      return response.json();
+    })
+    .then((trips) => {
+      if (!Array.isArray(trips)) throw new Error("trips");
+      renderTripList(container, trips);
+    })
+    .catch(() => {
+      if (status && status.isConnected) status.textContent = "讀不到行程，請重新整理。";
+    });
+}
+
+function renderTripList(container, trips) {
+  const today = resolveToday(document.documentElement.dataset.today);
+  const sorted = sortTrips(trips, today);
+  if (sorted.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "還沒有旅帳。";
+    container.replaceChildren(empty);
+    return;
+  }
+  const list = document.createElement("ul");
+  list.className = "cards";
+  for (const trip of sorted) list.append(renderTripCard(trip, today));
+  container.replaceChildren(list);
+}
+
+function renderTripCard(trip, today) {
+  const item = document.createElement("li");
+  const card = document.createElement(isValidSlug(trip?.slug) ? "a" : "div");
+  card.className = "trip-card";
+  if (isEnded(trip, today)) card.classList.add("ended");
+  if (card.tagName === "A") card.href = `./${trip.slug}/`;
+  const name = document.createElement("span");
+  name.className = "trip-name";
+  name.textContent = String(trip?.name ?? "");
+  const dates = document.createElement("span");
+  dates.className = "trip-dates";
+  dates.textContent = formatDateRange(trip?.start, trip?.end);
+  card.append(name, dates);
+  if (isEnded(trip, today)) {
+    const badge = document.createElement("span");
+    badge.className = "ended-label";
+    badge.textContent = "已結束";
+    card.append(badge);
+  }
+  item.append(card);
+  return item;
+}
 
 function showSafariHelp(phase, safariUrl) {
   safariBar.hidden = false;
@@ -114,5 +180,5 @@ function handoffTimeout() {
 }
 
 function hideLoading() {
-  loading.hidden = true;
+  if (loading) loading.hidden = true;
 }
