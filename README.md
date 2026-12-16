@@ -10,7 +10,7 @@ https://shawshank1029.github.io/trip-ledger/
 
 ## 行程清單
 
-`trips.json` 是行程的唯一來源。首頁讀這份檔案，一張卡片顯示名稱與日期（例如 12/26–1/6），連到 `./<slug>/`。
+`trips.json` 是行程的唯一來源。首頁讀這份檔案，一張卡片顯示名稱與日期（例如 12/26–1/1），連到 `./<slug>/`。
 
 進行中與尚未開始的行程排在前面，依開始日由早到晚。已結束的排在後面，顏色變淡，並標示「已結束」。行程不會因為結束而消失。
 
@@ -25,7 +25,7 @@ node scripts/add-trip.mjs <slug> <名稱> <開始日> <結束日> <ledgerUrl>
 名稱和網址請加上引號：
 
 ```bash
-node scripts/add-trip.mjs 2026-12-hakuba "白馬 分帳 2026" 2026-12-26 2027-01-06 "https://script.google.com/macros/s/…/exec"
+node scripts/add-trip.mjs 2026-12-hakuba "白馬 分帳 2026" 2026-12-26 2027-01-01 "https://script.google.com/macros/s/…/exec"
 ```
 
 - `slug` 必須符合 `^\d{4}-\d{2}-[a-z0-9-]+$`，而且不能與現有行程重複。
@@ -51,6 +51,18 @@ node scripts/add-trip.mjs 2026-12-hakuba "白馬 分帳 2026" 2026-12-26 2027-01
 頁面會試著用 `x-safari-https` 把同一個連結交給 Safari。這不是 Apple 公開保證的行為，App 可能會擋住。擋下來時，頁面會留在原地，並顯示「用 Safari 打開」與手動步驟。
 
 已經在 Safari，或已經從主畫面圖示打開時，不會再跳轉。
+
+## 更新快取版本
+
+GitHub Pages 會把 JS 和 CSS 快取約 10 分鐘。改了樣式、腳本、manifest 或圖示之後，請換一個版本號，否則 Safari 可能拿新的 HTML 去配舊的 `app.js`，清單會停在「行程載入中」。
+
+版本寫在 `version.txt`。頁面、腳本的 `import`、manifest 和圖示連結都帶同一個 `?v=`。
+
+```bash
+node scripts/bump-version.mjs 20261218-1
+```
+
+版本格式是 `YYYYMMDD-N`。這個指令會改 `version.txt`，並更新頁面、範本和 manifest 裡的 `?v=`。`trips.json` 不加版本參數，頁面讀它時使用 `cache: no-store`。
 
 ## 測試
 

@@ -3,7 +3,7 @@
 // The Safari scheme is the current page URL, not a second share link.
 // A trip page reads its ledger URL from trips.json by slug, then from the iframe data attribute.
 
-import { isHttpsUrl } from "./trips.js";
+import { isHttpsUrl } from "./trips.js?v=20261217-1";
 
 export const HANDOFF_STORAGE_KEY = "trip-ledger-safari-handoff";
 

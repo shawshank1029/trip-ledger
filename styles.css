@@ -190,9 +190,14 @@ noscript .bar p { margin: 0; }
 }
 
 #list-status,
-.empty {
+.empty,
+.list-error {
   margin: 0.25rem 0 0;
   color: var(--muted);
+}
+
+#trip-list > .action {
+  margin-top: 0.85rem;
 }
 
 .cards {

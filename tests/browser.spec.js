@@ -1,9 +1,13 @@
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const LEDGER_PREFIX =
   "https://script.google.com/macros/s/AKfycbzlb2RkqSPSajVsRmzDP_BO7n4NN5J8_hES9FTNTRbaNt3khM_NF7Ji-8ThyetdKqfK/exec";
-const RANGE = "12/26\u20131/6";
+const RANGE = "12/26\u20131/1";
 const IPHONE_SAFARI =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 const LINE =
@@ -68,7 +72,7 @@ test.describe("iPhone Safari at 390px", () => {
     expect(cardBox.height).toBeGreaterThanOrEqual(44);
     expect(bar.width).toBeLessThanOrEqual(390);
     expect(bar.height).toBeGreaterThanOrEqual(44);
-    await shot(page, "screenshot_list_390");
+    await shot(page, "screenshot_list_page_390");
 
     await page.getByRole("button", { name: "加入主畫面" }).click();
     const dialog = page.getByRole("dialog");
@@ -135,7 +139,7 @@ test.describe("iPhone Safari at 390px", () => {
             slug: "2026-12-hakuba",
             name: "白馬 分帳 2026",
             start: "2026-12-26",
-            end: "2027-01-06",
+            end: "2027-01-01",
             ledgerUrl: LEDGER_PREFIX,
           },
           {
@@ -174,7 +178,7 @@ test.describe("iPhone Safari at 390px", () => {
             slug: "2026-12-hakuba",
             name: '<img src=x onerror="window.__xss=1">',
             start: "2026-12-26",
-            end: "2027-01-06",
+            end: "2027-01-01",
             ledgerUrl: LEDGER_PREFIX,
           },
         ],
@@ -352,6 +356,75 @@ test("serves valid list and trip manifests", async ({ request }) => {
     expect(iconResponse.ok()).toBe(true);
     expect(iconResponse.headers()["content-type"]).toContain("image/png");
   }
+});
+
+test("requests versioned assets and ignores a stale unversioned copy", async ({ page }) => {
+  const version = fs.readFileSync(path.join(repoRoot, "version.txt"), "utf8").trim();
+  const requested = [];
+  const pageErrors = [];
+  page.on("request", (request) => requested.push(request.url()));
+  page.on("pageerror", (error) => pageErrors.push(String(error)));
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    const asset = /\.(js|css)$/.test(url.pathname);
+    if (asset && url.hostname === "127.0.0.1" && url.searchParams.get("v") !== version) {
+      await route.fulfill({
+        status: 200,
+        contentType: url.pathname.endsWith(".css") ? "text/css" : "text/javascript",
+        body: url.pathname.endsWith(".css")
+          ? "body { background: rgb(255, 0, 0) !important; }"
+          : "throw new Error('stale cached module');\n",
+      });
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: /白馬 分帳 2026/ })).toBeVisible();
+  await expect(page.getByText(RANGE)).toBeVisible();
+  for (const name of ["styles.css", "app.js", "shell.js", "trips.js"]) {
+    expect(requested.some((url) => url.includes(`/${name}?v=${version}`)), name).toBe(true);
+  }
+  const tripsUrl = requested.find((url) => url.includes("trips.json"));
+  expect(tripsUrl).toBeTruthy();
+  expect(new URL(tripsUrl).search).toBe("");
+  const links = await page.locator("link[href], script[src]").evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("href") || element.getAttribute("src")),
+  );
+  for (const name of ["styles.css", "app.js", "manifest.webmanifest", "apple-touch-icon.png", "icons/favicon-32.png"]) {
+    expect(links.some((href) => href && href.includes(`${name}?v=${version}`)), name).toBe(true);
+  }
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(246, 240, 230)");
+  expect(pageErrors).toEqual([]);
+  await noHorizontalOverflow(page);
+});
+
+test("shows a reload action when the trip list cannot load", async ({ page }) => {
+  await page.route("**/trips.json", (route) => route.fulfill({ status: 500, body: "no" }));
+  await page.goto("/");
+  await expect(page.getByText("載入失敗，請重新整理")).toBeVisible();
+  const button = page.getByRole("button", { name: "重新整理" });
+  await expect(button).toBeVisible();
+  const box = await button.boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  await noHorizontalOverflow(page);
+  const reloaded = page.waitForRequest((request) => request.resourceType() === "document");
+  await button.click();
+  await reloaded;
+  await expect(page.getByText("載入失敗，請重新整理")).toBeVisible();
+});
+
+test("shows a reload action when trip JSON is not a list", async ({ page }) => {
+  await page.route("**/trips.json", (route) => {
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: "{\"ok\":true}",
+    });
+  });
+  await page.goto("/");
+  await expect(page.getByText("載入失敗，請重新整理")).toBeVisible();
+  await expect(page.getByRole("button", { name: "重新整理" })).toBeVisible();
 });
 
 test("the live ledger response can be framed", async ({ page }) => {

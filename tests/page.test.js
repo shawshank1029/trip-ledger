@@ -23,8 +23,8 @@ test("the home page is the trip list and keeps the home-screen help", () => {
   assert.match(html, /name="apple-mobile-web-app-title" content="旅帳"/);
   assert.match(html, /name="apple-mobile-web-app-status-bar-style"/);
   assert.match(html, /name="theme-color"/);
-  assert.match(html, /rel="manifest" href="manifest\.webmanifest"/);
-  assert.match(html, /rel="apple-touch-icon" href="apple-touch-icon\.png"/);
+  assert.match(html, /rel="manifest" href="manifest\.webmanifest\?v=[^"]+"/);
+  assert.match(html, /rel="apple-touch-icon" href="apple-touch-icon\.png\?v=[^"]+"/);
   assert.match(html, /viewport-fit=cover/);
   assert.match(html, /id="trip-list"/);
   assert.match(html, /加入主畫面/);
@@ -44,7 +44,7 @@ test("trips.json seeds the Hakuba ledger", () => {
       slug: "2026-12-hakuba",
       name: "白馬 分帳 2026",
       start: "2026-12-26",
-      end: "2027-01-06",
+      end: "2027-01-01",
       ledgerUrl: LEDGER_URL,
     },
   ]);
@@ -59,10 +59,10 @@ test("the trip page is an iPhone home-screen shell around that ledger", () => {
   assert.match(html, /name="apple-mobile-web-app-title" content="白馬 分帳 2026"/);
   assert.match(html, /name="apple-mobile-web-app-status-bar-style"/);
   assert.match(html, /name="theme-color"/);
-  assert.match(html, /rel="manifest" href="manifest\.webmanifest"/);
-  assert.match(html, /rel="apple-touch-icon" href="\.\.\/apple-touch-icon\.png"/);
-  assert.match(html, /href="\.\.\/styles\.css"/);
-  assert.match(html, /src="\.\.\/app\.js"/);
+  assert.match(html, /rel="manifest" href="manifest\.webmanifest\?v=[^"]+"/);
+  assert.match(html, /rel="apple-touch-icon" href="\.\.\/apple-touch-icon\.png\?v=[^"]+"/);
+  assert.match(html, /href="\.\.\/styles\.css\?v=[^"]+"/);
+  assert.match(html, /src="\.\.\/app\.js\?v=[^"]+"/);
   assert.match(html, /viewport-fit=cover/);
   assert.match(html, /data-slug="2026-12-hakuba"/);
   assert.match(html, /data-trips="\.\.\/trips\.json"/);
@@ -92,7 +92,8 @@ test("the trip manifest is a standalone app for that folder", () => {
   assert.equal(manifest.scope, "./");
   assert.equal(manifest.lang, "zh-Hant");
   for (const icon of manifest.icons) {
-    assert.equal(fs.existsSync(path.resolve(path.dirname(manifestPath), icon.src)), true, icon.src);
+    const file = path.resolve(path.dirname(manifestPath), icon.src.split(/[?#]/)[0]);
+    assert.equal(fs.existsSync(file), true, icon.src);
   }
 });
 
@@ -115,7 +116,7 @@ test("the manifest installs a standalone 旅帳", () => {
   assert.equal(manifest.scope, "./");
   assert.equal(manifest.lang, "zh-Hant");
   for (const icon of manifest.icons) {
-    assert.equal(fs.existsSync(path.join(root, icon.src)), true);
+    assert.equal(fs.existsSync(path.join(root, icon.src.split(/[?#]/)[0])), true, icon.src);
   }
 });
 
