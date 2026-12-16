@@ -1,0 +1,14 @@
+{
+  "name": "trip-ledger",
+  "private": true,
+  "description": "旅帳 iPhone 主畫面殼",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/shell.test.js tests/page.test.js",
+    "test:browser": "playwright test",
+    "test:all": "npm test && npm run test:browser"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.1"
+  }
+}
