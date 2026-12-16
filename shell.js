@@ -1,11 +1,34 @@
 // Decisions for the 旅帳 home-screen shell.
 // x-safari-https is an undocumented iOS handoff and may be blocked.
-// There is one page URL: the Safari scheme is that same URL, not a second share link.
+// The Safari scheme is the current page URL, not a second share link.
+// A trip page reads its ledger URL from trips.json by slug, then from the iframe data attribute.
 
-export const LEDGER_URL =
-  "https://script.google.com/macros/s/AKfycbzlb2RkqSPSajVsRmzDP_BO7n4NN5J8_hES9FTNTRbaNt3khM_NF7Ji-8ThyetdKqfK/exec";
+import { isHttpsUrl } from "./trips.js";
 
 export const HANDOFF_STORAGE_KEY = "trip-ledger-safari-handoff";
+
+export function resolveLedgerUrl({ trips, slug, fallback } = {}) {
+  if (Array.isArray(trips) && slug) {
+    const trip = trips.find((item) => item && item.slug === slug);
+    if (isHttpsUrl(trip?.ledgerUrl)) return trip.ledgerUrl;
+  }
+  if (isHttpsUrl(fallback)) return fallback;
+  return null;
+}
+
+export async function loadLedgerUrl({ slug, tripsUrl, fallback, fetchImpl = globalThis.fetch } = {}) {
+  try {
+    const response = await fetchImpl(tripsUrl);
+    if (response && response.ok && typeof response.json === "function") {
+      const trips = await response.json();
+      const resolved = resolveLedgerUrl({ trips, slug, fallback });
+      if (resolved) return resolved;
+    }
+  } catch {
+    // The iframe keeps the URL already written on the page.
+  }
+  return resolveLedgerUrl({ slug, fallback });
+}
 
 const IN_APP_PATTERN =
   /Line\/|Discord\/|FBAN|FBAV|FB_IAB|FBIOS|Instagram|MicroMessenger|\bTwitter\b|TikTok|musical_ly|BytedanceWebview|Snapchat|LinkedInApp|Pinterest|Telegram|WhatsApp|KAKAOTALK|NAVER|GSA\/|Slack\/|\bwv\b|; wv\)/i;

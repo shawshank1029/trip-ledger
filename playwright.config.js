@@ -10,6 +10,8 @@ export default defineConfig({
     ignoreHTTPSErrors: true,
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 1,
+    timezoneId: "Asia/Taipei",
+    locale: "zh-TW",
     channel: "chrome",
   },
   webServer: {
