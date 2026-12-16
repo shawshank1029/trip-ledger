@@ -24,7 +24,7 @@ function trip(overrides = {}) {
     slug: "2026-12-hakuba",
     name: "白馬 分帳 2026",
     start: "2026-12-26",
-    end: "2027-01-06",
+    end: "2027-01-01",
     ledgerUrl: LEDGER,
     ...overrides,
   };
@@ -116,7 +116,8 @@ test("appends a trip and generates its page from the template", () => {
   assert.equal(manifest.start_url, "./");
   assert.equal(manifest.scope, "./");
   assert.equal(manifest.display, "standalone");
-  assert.equal(manifest.icons[0].src, "../icons/icon-192.png");
+  const version = fs.readFileSync(path.join(repoRoot, "version.txt"), "utf8").trim();
+  assert.equal(manifest.icons[0].src, `../icons/icon-192.png?v=${version}`);
 });
 
 test("rejects a duplicate slug and leaves the list unchanged", () => {
@@ -135,7 +136,7 @@ test("rejects a duplicate slug and leaves the list unchanged", () => {
 
 test("the CLI adds a trip, then rejects a duplicate and a bad slug", () => {
   const root = tempRoot();
-  const args = ["2026-12-hakuba", "白馬 分帳 2026", "2026-12-26", "2027-01-06", LEDGER];
+  const args = ["2026-12-hakuba", "白馬 分帳 2026", "2026-12-26", "2027-01-01", LEDGER];
   const created = runCli(args, root);
   assert.equal(created.status, 0, created.stderr);
   assert.match(created.stdout, /2026-12-hakuba/);
@@ -147,7 +148,7 @@ test("the CLI adds a trip, then rejects a duplicate and a bad slug", () => {
   assert.match(duplicate.stderr, /已經存在/);
   assert.equal(readTrips(root).length, 1);
 
-  const invalid = runCli(["nope", "名稱", "2026-12-26", "2027-01-06", LEDGER], root);
+  const invalid = runCli(["nope", "名稱", "2026-12-26", "2027-01-01", LEDGER], root);
   assert.notEqual(invalid.status, 0);
   assert.match(invalid.stderr, /slug/);
   assert.equal(readTrips(root).length, 1);

@@ -4,8 +4,8 @@ import {
   detectStandalone,
   loadLedgerUrl,
   resolveShell,
-} from "./shell.js";
-import { formatDateRange, isEnded, isValidSlug, resolveToday, sortTrips } from "./trips.js";
+} from "./shell.js?v=20261217-1";
+import { formatDateRange, isEnded, isValidSlug, resolveToday, sortTrips } from "./trips.js?v=20261217-1";
 
 const installBar = document.querySelector("#install-bar");
 const safariBar = document.querySelector("#safari-bar");
@@ -28,19 +28,26 @@ document.body.dataset.mode = decision.mode;
 document.body.dataset.handoff = "idle";
 document.body.dataset.attempted = "0";
 
-addButton.addEventListener("click", () => {
-  dialog.showModal();
-});
+try {
+  if (addButton && dialog) {
+    addButton.addEventListener("click", () => {
+      dialog.showModal();
+    });
+  }
 
-closeDialog.addEventListener("click", () => {
-  dialog.close();
-});
+  if (closeDialog && dialog) {
+    closeDialog.addEventListener("click", () => {
+      dialog.close();
+    });
+  }
 
-dialog.addEventListener("click", (event) => {
-  if (event.target === dialog) dialog.close();
-});
+  if (dialog) {
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) dialog.close();
+    });
+  }
 
-if (decision.showAddToHome) installBar.hidden = false;
+  if (decision.showAddToHome && installBar) installBar.hidden = false;
 
 if (decision.attemptSafariRedirect && decision.safariUrl) {
   if (readAttempted()) {
@@ -66,8 +73,17 @@ if (decision.attemptSafariRedirect && decision.safariUrl) {
   showSafariHelp("blocked", decision.safariUrl);
 }
 
-if (ledger) initLedger(ledger);
-if (tripList) initTripList(tripList);
+  if (openSafari) {
+    openSafari.addEventListener("click", (event) => {
+      if (!openSafari.hasAttribute("href")) event.preventDefault();
+    });
+  }
+
+  if (ledger) initLedger(ledger);
+  if (tripList) initTripList(tripList);
+} catch {
+  if (tripList) showListFailure(tripList);
+}
 
 function initLedger(frame) {
   frame.addEventListener("load", hideLoading);
@@ -82,7 +98,6 @@ function initLedger(frame) {
 }
 
 function initTripList(container) {
-  const status = container.querySelector("#list-status");
   fetch("./trips.json", { cache: "no-store" })
     .then((response) => {
       if (!response.ok) throw new Error("trips");
@@ -93,7 +108,7 @@ function initTripList(container) {
       renderTripList(container, trips);
     })
     .catch(() => {
-      if (status && status.isConnected) status.textContent = "讀不到行程，請重新整理。";
+      showListFailure(container);
     });
 }
 
@@ -136,7 +151,24 @@ function renderTripCard(trip, today) {
   return item;
 }
 
+function showListFailure(container) {
+  const message = document.createElement("p");
+  message.id = "list-status";
+  message.className = "list-error";
+  message.setAttribute("role", "status");
+  message.textContent = "載入失敗，請重新整理";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "action";
+  button.textContent = "重新整理";
+  button.addEventListener("click", () => {
+    window.location.reload();
+  });
+  container.replaceChildren(message, button);
+}
+
 function showSafariHelp(phase, safariUrl) {
+  if (!safariBar || !safariStatus || !openSafari) return;
   safariBar.hidden = false;
   document.body.dataset.handoff = phase;
   safariStatus.textContent =
@@ -152,10 +184,6 @@ function showSafariHelp(phase, safariUrl) {
     openSafari.setAttribute("role", "button");
   }
 }
-
-openSafari.addEventListener("click", (event) => {
-  if (!openSafari.hasAttribute("href")) event.preventDefault();
-});
 
 function readAttempted() {
   try {

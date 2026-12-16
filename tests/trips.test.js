@@ -28,7 +28,7 @@ const trips = [
     slug: "2026-12-hakuba",
     name: "白馬",
     start: "2026-12-26",
-    end: "2027-01-06",
+    end: "2027-01-01",
     ledgerUrl: "https://example.com/hakuba",
   },
   {
@@ -48,10 +48,10 @@ const trips = [
 ];
 
 test("formats a cross-year range as month/day without padding", () => {
-  assert.equal(formatDateRange("2026-12-26", "2027-01-06"), "12/26\u20131/6");
+  assert.equal(formatDateRange("2026-12-26", "2027-01-01"), "12/26\u20131/1");
   assert.equal(formatDateRange("2026-01-06", "2026-01-09"), "1/6\u20131/9");
   assert.equal(formatDateRange("2026-10-01", "2026-10-03"), "10/1\u201310/3");
-  const formatted = formatDateRange("2026-12-26", "2027-01-06");
+  const formatted = formatDateRange("2026-12-26", "2027-01-01");
   assert.equal(formatted.codePointAt(5), 0x2013);
   assert.equal(formatted.includes("-"), false);
 });
@@ -79,8 +79,8 @@ test("a trip stays active through its end date", () => {
   const hakuba = trips.find((trip) => trip.slug === "2026-12-hakuba");
   assert.equal(isEnded(hakuba, "2026-12-16"), false);
   assert.equal(isEnded(hakuba, "2026-12-26"), false);
-  assert.equal(isEnded(hakuba, "2027-01-06"), false);
-  assert.equal(isEnded(hakuba, "2027-01-07"), true);
+  assert.equal(isEnded(hakuba, "2027-01-01"), false);
+  assert.equal(isEnded(hakuba, "2027-01-02"), true);
   assert.equal(isEnded({ end: "" }, "2026-12-16"), false);
   assert.equal(isEnded(hakuba, ""), false);
 });
