@@ -1,0 +1,170 @@
+:root {
+  --paper: #f6f0e6;
+  --ink: #2a211c;
+  --muted: #6d5c4d;
+  --line: #e4d5c0;
+  --card: #fffdf8;
+  --red: #b8432f;
+  --cream: #fffdf8;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  height: 100%;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "WenQuanYi Micro Hei", sans-serif;
+  font-size: 16px;
+  line-height: 1.45;
+  -webkit-text-size-adjust: 100%;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+#stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--paper);
+}
+
+#loading {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  background: var(--paper);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.bar {
+  flex: none;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
+}
+
+.safari-bar {
+  max-height: 46dvh;
+  overflow: auto;
+}
+
+.bar h2,
+dialog h2 {
+  margin: 0;
+  font-size: 1.125rem;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.bar p,
+.bar li,
+dialog p,
+dialog li {
+  font-size: 0.95rem;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.bar p,
+.bar li {
+  color: var(--muted);
+}
+
+#safari-status {
+  margin: 0.4rem 0 0;
+}
+
+.bar ol,
+dialog ol {
+  margin: 0.7rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.bar li + li,
+dialog li + li {
+  margin-top: 0.35rem;
+}
+
+.action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 0.75rem;
+  padding: 0.55rem 1rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--red);
+  color: var(--cream);
+  font: inherit;
+  font-weight: 700;
+  text-align: center;
+  text-decoration: none;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+#install-bar .action { margin-top: 0; }
+
+.action:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+
+dialog {
+  width: min(24rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: 1.15rem 1.1rem 1rem;
+  overflow: auto;
+  border: 0;
+  border-radius: 1rem;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 16px 40px rgba(42, 33, 28, 0.22);
+}
+
+dialog::backdrop { background: rgba(42, 33, 28, 0.48); }
+
+dialog p { margin: 0.55rem 0 0; }
+
+.noscript,
+noscript .bar p { margin: 0; }
