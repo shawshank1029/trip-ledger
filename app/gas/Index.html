@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>旅帳</title>
+    <?!= include('Styles'); ?>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <div>
+          <p class="eyebrow">旅帳</p>
+          <h1 id="title">範例行程</h1>
+          <p class="sub" id="range">正在讀取行程…</p>
+        </div>
+        <button class="mark" id="share" type="button">分享</button>
+      </header>
+      <div class="chips" id="meta"></div>
+      <div id="banner"></div>
+      <main id="main"></main>
+      <p class="app-version" id="app-version" aria-label="版本"></p>
+    </div>
+    <nav class="nav" id="nav">
+      <button type="button" data-tab="entry">記帳</button>
+      <button type="button" data-tab="ledger">明細</button>
+      <button type="button" data-tab="settle">結算</button>
+      <button type="button" data-tab="settings">設定</button>
+    </nav>
+    <script>
+      var WEB_APP_URL = <?!= JSON.stringify(webAppUrl || "") ?>;
+    </script>
+    <?!= include('App'); ?>
+  </body>
+</html>
