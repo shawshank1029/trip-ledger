@@ -1,0 +1,1247 @@
+<script>
+// 版號只在這裡定義一次；上線新版本時更新這裡。
+var APP_VERSION = "Beta v0.15";
+var state = null;
+var tab = "entry";
+var mode = "receipt";
+var notice = "";
+var errorText = "";
+var preview = null;
+var previewTimer = null;
+var editingId = "";
+var receipt = null;
+var receiptBusy = false;
+var receiptStage = "";
+var busy = false;
+var submittingAction = "";
+var submittingText = "";
+var submittingKey = "";
+var WRITE_CALLS = { confirmReceipt: true, addCommand: true, saveExpense: true, deleteExpense: true, saveSettings: true };
+var commandDraft = "";
+var formDraft = null;
+var formShownFor = null;
+var resetFormAfterSave = false;
+var COLORS = ["#b8432f", "#c47b2b", "#1f6b4a", "#2a5f8a", "#6b4c7a", "#8a4b2f"];
+
+function esc(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function submitBusyText(name) {
+  if (name === "deleteExpense") return "刪除中…";
+  if (name === "saveExpense" || name === "saveSettings") return "儲存中，請稍候…";
+  return "入帳中，請稍候…";
+}
+
+function call(name, args, done, key) {
+  var isWrite = Boolean(WRITE_CALLS[name]);
+  // Hard lock: ignore repeated write/modify/delete requests while one is still running.
+  if (isWrite && (busy || submittingAction)) return;
+  // Preview must not run (or reset busy) while a write is in progress.
+  if (name === "previewCommand" && (submittingAction || ptrRefreshing)) return;
+  if (name !== "previewCommand") busy = true;
+  if (isWrite) {
+    submittingAction = name;
+    submittingText = submitBusyText(name);
+    submittingKey = key || "";
+    errorText = "";
+    applySubmitLock();
+  }
+  var quiet = name === "previewCommand";
+  var runner = google.script.run
+    .withSuccessHandler(function (result) {
+      if (!(name === "previewCommand" && submittingAction)) busy = false;
+      if (isWrite) clearSubmitting();
+      if (result && result.state) {
+        state = result.state;
+        if (result.notice) notice = result.notice;
+        if (name === "addCommand") commandDraft = "";
+      } else if (name === "previewCommand") {
+        preview = result;
+      } else if (name === "extractReceipt") {
+        receiptBusy = false;
+        receiptStage = "";
+        clearReceiptInputs();
+        receipt = result;
+        notice = result.source === "sample" ? "這是內建範例。設定 GEMINI_API_KEY 後，照片會改由 Gemini 讀。" : "請確認品項後再入帳";
+      } else if (name === "exportCsv") {
+        downloadCsv(result);
+        notice = "已下載 CSV";
+      }
+      errorText = "";
+      if (done) done(result);
+      var keepFocus = document.activeElement && document.activeElement.id === "command";
+      render();
+      var box = document.getElementById("command");
+      if (keepFocus && box) {
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+      }
+    })
+    .withFailureHandler(function (err) {
+      if (!(name === "previewCommand" && submittingAction)) busy = false;
+      if (isWrite) {
+        clearSubmitting();
+        releaseSubmitLock();
+      }
+      var wasReceiptBusy = receiptBusy;
+      if (name === "extractReceipt") {
+        receiptBusy = false;
+        receiptStage = "";
+        clearReceiptInputs();
+      }
+      errorText = (err && err.message) || "失敗了，請再試一次";
+      var banner = document.getElementById("banner");
+      if (banner && state && !wasReceiptBusy) {
+        // Keep the page as-is so unsaved form / settings / receipt edits are not reset.
+        banner.innerHTML = (notice ? '<div class="banner ok">' + esc(notice) + "</div>" : "") + '<div class="banner bad">' + esc(errorText) + "</div>";
+      } else render();
+    });
+  args = args || [];
+  if (name === "getState") runner.getState();
+  else if (name === "previewCommand") runner.previewCommand(args[0]);
+  else if (name === "addCommand") runner.addCommand(args[0]);
+  else if (name === "saveExpense") runner.saveExpense(args[0]);
+  else if (name === "deleteExpense") runner.deleteExpense(args[0]);
+  else if (name === "extractReceipt") runner.extractReceipt(args[0]);
+  else if (name === "confirmReceipt") runner.confirmReceipt(args[0]);
+  else if (name === "saveSettings") runner.saveSettings(args[0]);
+  else if (name === "exportCsv") runner.exportCsv();
+}
+
+function clearSubmitting() {
+  submittingAction = "";
+  submittingText = "";
+  submittingKey = "";
+}
+
+function submitButton() {
+  if (submittingAction === "confirmReceipt") return document.getElementById("save-receipt");
+  if (submittingAction === "addCommand") return document.getElementById("save-command");
+  if (submittingAction === "saveExpense") return document.getElementById("save-form");
+  if (submittingAction === "saveSettings") return document.getElementById("save-settings");
+  if (submittingAction === "deleteExpense" && submittingKey) {
+    var dels = document.querySelectorAll("[data-del]");
+    for (var i = 0; i < dels.length; i++) {
+      if (dels[i].getAttribute("data-del") === submittingKey) return dels[i];
+    }
+  }
+  return null;
+}
+
+// Synchronously lock the page and show progress, without re-rendering
+// (a re-render would reset unsaved form / receipt edits).
+function applySubmitLock() {
+  if (!submittingAction) return;
+  var main = document.getElementById("main");
+  if (!main) return;
+  var controls = main.querySelectorAll("button, input, textarea, select");
+  for (var i = 0; i < controls.length; i++) {
+    var el = controls[i];
+    if (el.disabled) continue;
+    el.disabled = true;
+    el.setAttribute("data-submit-lock", "1");
+  }
+  var labels = main.querySelectorAll("label.primary");
+  for (var j = 0; j < labels.length; j++) {
+    labels[j].classList.add("busy-btn");
+    labels[j].setAttribute("aria-disabled", "true");
+    labels[j].setAttribute("data-submit-label-lock", "1");
+  }
+  var button = submitButton();
+  if (button) {
+    button.disabled = true;
+    button.classList.add("busy-btn");
+    button.setAttribute("aria-busy", "true");
+    if (!button.querySelector(".btn-spinner")) {
+      button.setAttribute("data-submit-label", button.innerHTML);
+      button.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span><span>' + esc(submittingText) + "</span>";
+    }
+  }
+  if (!document.getElementById("submit-loading")) {
+    var bar = document.createElement("div");
+    bar.id = "submit-loading";
+    bar.className = "submit-loading";
+    bar.setAttribute("role", "status");
+    bar.setAttribute("aria-live", "polite");
+    var text = submittingAction === "deleteExpense" ? "正在刪除帳目，請稍候（請勿重複點擊）…" : "正在寫入帳本，請稍候（請勿重複點擊）…";
+    bar.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>' + text + "</span>";
+    if (button && button.parentNode) button.parentNode.insertBefore(bar, button.nextSibling);
+    else main.appendChild(bar);
+  }
+}
+
+function releaseSubmitLock() {
+  var locked = document.querySelectorAll("[data-submit-lock]");
+  for (var i = 0; i < locked.length; i++) {
+    locked[i].disabled = false;
+    locked[i].removeAttribute("data-submit-lock");
+  }
+  var labels = document.querySelectorAll("[data-submit-label-lock]");
+  for (var j = 0; j < labels.length; j++) {
+    labels[j].classList.remove("busy-btn");
+    labels[j].setAttribute("aria-disabled", "false");
+    labels[j].removeAttribute("data-submit-label-lock");
+  }
+  var relabeled = document.querySelectorAll("[data-submit-label]");
+  for (var k = 0; k < relabeled.length; k++) {
+    relabeled[k].innerHTML = relabeled[k].getAttribute("data-submit-label");
+    relabeled[k].removeAttribute("data-submit-label");
+    relabeled[k].classList.remove("busy-btn");
+    relabeled[k].removeAttribute("aria-busy");
+  }
+  var bar = document.getElementById("submit-loading");
+  if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+}
+
+function boot() {
+  call("getState", []);
+}
+
+var ptrRefreshing = false;
+var ptrTracking = false;
+var ptrPulling = false;
+var ptrStartX = 0;
+var ptrStartY = 0;
+var ptrDistance = 0;
+var PTR_THRESHOLD = 64;
+
+function ptrScrollTop() {
+  return window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+}
+
+function ensurePtrIndicator() {
+  var wrap = document.querySelector(".wrap");
+  if (!wrap) return null;
+  var el = document.getElementById("ptr-indicator");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "ptr-indicator";
+    el.setAttribute("aria-live", "polite");
+    el.innerHTML = '<div class="ptr-inner"><span class="ptr-spinner" aria-hidden="true"></span><span class="ptr-text">↓ 下拉重新整理</span></div>';
+    wrap.insertBefore(el, wrap.firstChild);
+  }
+  return el;
+}
+
+function setPtr(height, text, options) {
+  var el = ensurePtrIndicator();
+  if (!el) return;
+  options = options || {};
+  el.className = (options.animate ? "animate" : "") + (options.ready ? " ready" : "") + (options.refreshing ? " refreshing" : "");
+  el.style.height = height + "px";
+  el.style.opacity = height <= 0 ? "0" : String(Math.min(1, Math.max(0.25, height / 40)));
+  var label = el.querySelector(".ptr-text");
+  if (label) label.textContent = text;
+}
+
+function resetPtr() {
+  ptrTracking = false;
+  ptrPulling = false;
+  ptrDistance = 0;
+}
+
+function ptrFromBlockedArea(target) {
+  var node = target;
+  while (node && node !== document.body) {
+    var tag = node.tagName ? node.tagName.toLowerCase() : "";
+    if (tag === "input" || tag === "textarea" || tag === "select") return true;
+    if (node.classList && node.classList.contains("scroll") && node.scrollWidth > node.clientWidth + 1) return true;
+    node = node.parentNode;
+  }
+  return false;
+}
+
+function onPtrStart(e) {
+  resetPtr();
+  if (!e.touches || e.touches.length !== 1) return;
+  if (busy || receiptBusy || ptrRefreshing) return;
+  if (ptrScrollTop() > 2) return;
+  if (ptrFromBlockedArea(e.target)) return;
+  ptrTracking = true;
+  ptrStartX = e.touches[0].clientX;
+  ptrStartY = e.touches[0].clientY;
+}
+
+function onPtrMove(e) {
+  if (!ptrTracking || ptrRefreshing) return;
+  if (!e.touches || e.touches.length !== 1) {
+    resetPtr();
+    setPtr(0, "↓ 下拉重新整理", { animate: true });
+    return;
+  }
+  var dx = e.touches[0].clientX - ptrStartX;
+  var dy = e.touches[0].clientY - ptrStartY;
+  if (!ptrPulling && (Math.abs(dx) > Math.abs(dy) || dy <= 0)) {
+    ptrTracking = false;
+    return;
+  }
+  if (ptrPulling && dy <= 0) {
+    ptrDistance = 0;
+    setPtr(0, "↓ 下拉重新整理", {});
+    return;
+  }
+  if (dy > 8 && ptrScrollTop() <= 0) {
+    if (e.cancelable) e.preventDefault();
+    ptrPulling = true;
+    ptrDistance = dy;
+    var height = Math.min(88, Math.round(dy * 0.5));
+    var ready = dy >= PTR_THRESHOLD;
+    setPtr(height, ready ? "↑ 放開立即重新整理" : "↓ 下拉重新整理", { ready: ready });
+  }
+}
+
+function onPtrEnd() {
+  if (!ptrTracking) {
+    if (ptrPulling) {
+      resetPtr();
+      setPtr(0, "↓ 下拉重新整理", { animate: true });
+    }
+    return;
+  }
+  var shouldRefresh = ptrPulling && ptrDistance >= PTR_THRESHOLD;
+  resetPtr();
+  if (shouldRefresh) refreshByPull();
+  else setPtr(0, "↓ 下拉重新整理", { animate: true });
+}
+
+function finishPtrRefresh() {
+  ptrRefreshing = false;
+  busy = false;
+  setPtr(0, "↓ 下拉重新整理", { animate: true });
+}
+
+function refreshByPull() {
+  if (ptrRefreshing) return;
+  ptrRefreshing = true;
+  busy = true;
+  setPtr(48, "正在重新整理…", { refreshing: true, animate: true });
+  var keepTab = tab;
+  var keepMode = mode;
+  google.script.run
+    .withSuccessHandler(function (result) {
+      if (result && result.state) state = result.state;
+      tab = keepTab;
+      mode = keepMode;
+      notice = "已更新最新資料";
+      errorText = "";
+      finishPtrRefresh();
+      render();
+    })
+    .withFailureHandler(function (err) {
+      errorText = (err && err.message) || "重新整理失敗，請再試一次";
+      finishPtrRefresh();
+      render();
+    })
+    .getState();
+}
+
+function setupPullToRefresh() {
+  ensurePtrIndicator();
+  document.addEventListener("touchstart", onPtrStart, { passive: true });
+  document.addEventListener("touchmove", onPtrMove, { passive: false });
+  document.addEventListener("touchend", onPtrEnd, { passive: true });
+  document.addEventListener("touchcancel", onPtrEnd, { passive: true });
+}
+
+
+function renderVersionLabel() {
+  var el = document.getElementById("app-version");
+  if (el) el.textContent = "旅帳 " + APP_VERSION;
+}
+
+function render() {
+  renderVersionLabel();
+  if (receipt && (document.getElementById("r-date") || document.querySelector("[data-item]"))) captureReceiptDraft();
+  if (document.getElementById("save-form")) captureFormDraft();
+  var title = document.getElementById("title");
+  var range = document.getElementById("range");
+  var meta = document.getElementById("meta");
+  var banner = document.getElementById("banner");
+  var main = document.getElementById("main");
+  if (!state) {
+    range.textContent = errorText || "正在讀取行程…";
+    main.innerHTML = errorText ? '<button class="primary" id="retry" type="button">再試一次</button>' : "";
+    var retry = document.getElementById("retry");
+    if (retry) retry.onclick = boot;
+    return;
+  }
+  title.textContent = state.trip.name;
+  range.textContent = state.trip.startDate.replace(/-/g, "/") + "–" + state.trip.endDate.slice(5).replace("-", "/");
+  meta.innerHTML =
+    '<span class="chip">1 日圓 = NT$' + esc(state.trip.rateText) + "</span>" +
+    '<span class="chip">' + state.members.length + " 人</span>" +
+    '<span class="chip">' + esc(state.summary.totalText) + "</span>";
+  banner.innerHTML =
+    (state.trip.rateMissing ? '<div class="banner warn">請在設定頁填匯率</div>' : "") +
+    (notice ? '<div class="banner ' + (notice.indexOf("沒有同步到工作表1") !== -1 ? "warn" : "ok") + '">' + esc(notice) + "</div>" : "") +
+    (errorText ? '<div class="banner bad">' + esc(errorText) + "</div>" : "");
+  main.innerHTML = tab === "entry" ? entryHtml() : tab === "ledger" ? ledgerHtml() : tab === "settle" ? settleHtml() : settingsHtml();
+  document.querySelectorAll("#nav button").forEach(function (button) {
+    button.className = button.getAttribute("data-tab") === tab ? "on" : "";
+  });
+  bind();
+  restoreReceiptDraft();
+  restoreFormDraft();
+  // Saved successfully: the next new form starts blank in 平均分攤.
+  if (resetFormAfterSave) {
+    resetFormAfterSave = false;
+    formDraft = null;
+  }
+  if (submittingAction) applySubmitLock();
+}
+
+function entryHtml() {
+  return (
+    '<div class="seg">' +
+    seg("command", "指令") + seg("form", "表單") + seg("receipt", "收據") +
+    "</div>" +
+    (mode === "command" ? commandHtml() : mode === "form" ? formHtml() : receiptHtml())
+  );
+}
+
+function seg(id, label) {
+  return '<button type="button" data-mode="' + id + '" class="' + (mode === id ? "on" : "") + '">' + label + "</button>";
+}
+
+function commandHtml() {
+  var box = preview && preview.ok
+    ? '<div class="card"><b>' + esc(preview.category) + "</b><p>" + esc(preview.spentOn) + " · " + esc(preview.amountText) +
+      (preview.amountText.indexOf("¥") === 0 ? " → " + esc(preview.twdText) : "") + "</p><p>支付 " + esc(preview.payerName) +
+      "</p><p>分攤 " + esc((preview.names || []).join("、")) + " · 每人約 " + esc(preview.eachText) + "</p>" +
+      (preview.note ? "<p>備註 " + esc(preview.note) + "</p>" : "") +
+      (preview.inRange ? "" : '<p class="muted">這個日期不在行程期間，仍可儲存。</p>') + "</div>"
+    : preview && preview.error ? '<div class="banner bad">' + esc(preview.error) + "</div>" : "";
+  return (
+    '<textarea id="command" placeholder="記帳 12/26 晚餐 ¥3000 全員 小明付">' + esc(commandDraft) + "</textarea>" +
+    '<div class="examples">' +
+    example("記帳 12/26 晚餐 ¥3000 全員 小明付") +
+    example("記帳 12/28 午餐 NT$900 全員不含大雄 小靜付 備註:拉麵") +
+    "</div><details><summary>指令怎麼寫</summary><p>記帳 月/日 類型 金額 分攤 誰付。金額可用 ¥3000、3000日幣、NT$900、NT900、900台幣。分攤可用 全員、全員不含某人，或用頓號、逗號隔開人名。備註寫在最後。</p></details>" +
+    box +
+    '<button class="primary" id="save-command" type="button"' + (busy ? " disabled" : "") + ">記上一筆</button>"
+  );
+}
+
+function example(text) {
+  return '<button class="chip" type="button" data-example="' + esc(text) + '">' + esc(text.replace("記帳 ", "")) + "</button>";
+}
+
+function todayLocalIso() {
+  var now = new Date();
+  var y = now.getFullYear();
+  var m = String(now.getMonth() + 1).padStart(2, "0");
+  var d = String(now.getDate()).padStart(2, "0");
+  return y + "-" + m + "-" + d;
+}
+
+function formHtml() {
+  formShownFor = editingId || "";
+  var expense = editingId ? findExpense(editingId) : null;
+  var custom = Boolean(expense && expense.splitMode === "custom");
+  var selected = expense ? expense.memberNames : state.members.map(function (m) { return m.name; });
+  return (
+    '<label>日期</label><input id="spentOn" type="date" value="' + esc(expense ? expense.spentOn : todayLocalIso()) + '">' +
+    '<label>項目</label><input id="item" value="' + esc(expense ? expense.item : "") + '" placeholder="上野～長野">' +
+    '<label>類型</label><input id="category" value="' + esc(expense ? expense.category : "") + '" placeholder="新幹線、晚餐">' +
+    '<label>金額</label><div class="row"><input id="amount" inputmode="decimal" value="' + esc(expense ? expense.amount : "") + '" placeholder="3000">' +
+    '<select id="currency"><option value="JPY"' + (!expense || expense.currency === "JPY" ? " selected" : "") + '>日幣</option><option value="TWD"' + (expense && expense.currency === "TWD" ? " selected" : "") + ">台幣</option></select></div>" +
+    '<label>誰付的</label><div class="chips" id="payer">' + people((expense ? [expense.payerName] : [state.members[0].name]), true) + "</div>" +
+    '<label>分攤方式</label><div class="seg split-seg" id="split-mode">' +
+    '<button type="button" data-split="equal" class="' + (custom ? "" : "on") + '">平均分攤</button>' +
+    '<button type="button" data-split="custom" class="' + (custom ? "on" : "") + '">自訂金額</button></div>' +
+    '<label>誰分攤</label><div class="chips" id="shares">' + people(selected, false) + "</div>" +
+    '<div id="custom-split" class="custom-split' + (custom ? "" : " hidden") + '" data-split-mode="' + (custom ? "custom" : "equal") + '">' +
+    '<div id="custom-rows">' + customRowsHtml(selected, customAmountsOf(expense)) + "</div>" +
+    '<div class="custom-actions"><button type="button" class="ghost small-btn" id="fill-rest">剩餘平均補齊</button></div>' +
+    '<div id="split-status" class="split-status" aria-live="polite"></div>' +
+    "</div>" +
+    '<label>備註</label><textarea id="note">' + esc(expense ? expense.note : "") + "</textarea>" +
+    '<button class="primary" id="save-form" type="button">' + (editingId ? "儲存修改" : "記上一筆") + "</button>"
+  );
+}
+
+function customAmountsOf(expense) {
+  var map = {};
+  if (expense && expense.splitMode === "custom") {
+    (expense.customShares || []).forEach(function (share) { map[share.name] = share.amount; });
+  }
+  return map;
+}
+
+function currencyUnitLabel(currency) {
+  return currency === "TWD" ? "台幣" : "日幣";
+}
+
+function customRowsHtml(selected, amounts) {
+  return state.members.filter(function (member) { return selected.indexOf(member.name) !== -1; }).map(function (member) {
+    var value = amounts && amounts[member.name] != null ? amounts[member.name] : "";
+    return '<div class="custom-row"><span class="custom-name">' + esc(member.name) + '</span>' +
+      '<input class="custom-amt" inputmode="decimal" data-share-amount="' + esc(member.name) + '" value="' + esc(value) + '" placeholder="0" aria-label="' + esc(member.name) + ' 的分攤金額">' +
+      '<span class="custom-unit"></span></div>';
+  }).join("") || '<p class="muted">請至少勾選一位分攤的人。</p>';
+}
+
+function splitModeNow() {
+  var box = document.getElementById("custom-split");
+  return box && box.getAttribute("data-split-mode") === "custom" ? "custom" : "equal";
+}
+
+function customAmountInputs() {
+  return Array.prototype.slice.call(document.querySelectorAll("#custom-rows .custom-amt"));
+}
+
+function parseAmountInput(value) {
+  var text = String(value == null ? "" : value).trim().replace(/,/g, "");
+  if (!text) return { empty: true, ok: false, value: NaN };
+  if (!/^\d*\.?\d*$/.test(text) || text === ".") return { empty: false, ok: false, value: NaN };
+  var n = Number(text);
+  return { empty: false, ok: isFinite(n), value: n };
+}
+
+function minorOf(n) {
+  return Math.round(n * 100);
+}
+
+function fmtAmount(minor, currency) {
+  var n = minor / 100;
+  var text = n.toLocaleString("zh-TW", { maximumFractionDigits: 2 });
+  return (currency === "TWD" ? "NT$" : "¥") + text;
+}
+
+// Returns { ok, shares, text } for the custom split currently shown in the form.
+function customSplitCheck() {
+  var currency = document.getElementById("currency").value === "TWD" ? "TWD" : "JPY";
+  var totalParsed = parseAmountInput(document.getElementById("amount").value);
+  var totalMinor = totalParsed.ok ? minorOf(totalParsed.value) : 0;
+  var inputs = customAmountInputs();
+  var shares = [];
+  var sumMinor = 0;
+  var bad = "";
+  inputs.forEach(function (input) {
+    var name = input.getAttribute("data-share-amount");
+    var parsed = parseAmountInput(input.value);
+    shares.push({ name: name, amount: parsed.ok ? parsed.value : null });
+    if (parsed.empty) { if (!bad) bad = "請填寫 " + name + " 的金額"; return; }
+    if (!parsed.ok) { if (!bad) bad = name + " 的金額不是數字"; return; }
+    if (parsed.value <= 0) { if (!bad) bad = name + " 的金額要大於 0"; return; }
+    if (Math.abs(parsed.value * 100 - minorOf(parsed.value)) > 1e-6) { if (!bad) bad = "金額最多到小數第 2 位"; return; }
+    sumMinor += minorOf(parsed.value);
+  });
+  var base = "已分配 " + fmtAmount(sumMinor, currency) + "／總額 " + fmtAmount(totalMinor, currency);
+  if (!inputs.length) return { ok: false, shares: shares, text: base + "（請至少勾選一位分攤的人）" };
+  if (!(totalParsed.ok && totalParsed.value > 0)) return { ok: false, shares: shares, text: base + "（請先填總額）" };
+  if (bad) return { ok: false, shares: shares, text: base + "（" + bad + "）" };
+  if (sumMinor !== totalMinor) {
+    var diff = Math.abs(totalMinor - sumMinor);
+    return { ok: false, shares: shares, text: base + "（" + (sumMinor < totalMinor ? "還差 " : "超過 ") + fmtAmount(diff, currency) + "）" };
+  }
+  return { ok: true, shares: shares, text: base + " ✓ 相符" };
+}
+
+function updateCustomSplit() {
+  var box = document.getElementById("custom-split");
+  if (!box) return;
+  var custom = splitModeNow() === "custom";
+  box.classList.toggle("hidden", !custom);
+  var currency = document.getElementById("currency").value === "TWD" ? "TWD" : "JPY";
+  document.querySelectorAll("#custom-rows .custom-unit").forEach(function (el) { el.textContent = currencyUnitLabel(currency); });
+  var status = document.getElementById("split-status");
+  var button = document.getElementById("save-form");
+  if (!custom) {
+    if (button && !submittingAction) button.disabled = false;
+    return;
+  }
+  var check = customSplitCheck();
+  if (status) {
+    status.textContent = check.text;
+    status.className = "split-status " + (check.ok ? "split-ok" : "split-bad");
+  }
+  if (button && !submittingAction) button.disabled = !check.ok;
+}
+
+function syncCustomRows() {
+  var rows = document.getElementById("custom-rows");
+  if (!rows) return;
+  var kept = {};
+  customAmountInputs().forEach(function (input) { kept[input.getAttribute("data-share-amount")] = input.value; });
+  var selected = selectedPeople(document.getElementById("shares"));
+  rows.innerHTML = customRowsHtml(selected, kept);
+  bindCustomAmountInputs();
+  updateCustomSplit();
+}
+
+function bindCustomAmountInputs() {
+  customAmountInputs().forEach(function (input) {
+    input.oninput = updateCustomSplit;
+  });
+}
+
+// 剩餘平均補齊：差額 = 總額 − 所有已填金額，空白視為 0。
+// 差額平均加到（超過總額時平均扣回）每一位勾選分攤的人，包含空白的人。
+// 扣到低於 0 的人固定為 0，剩下的差額再由其他分攤者平均分攤。
+// 日幣只用整數；台幣沿用 App 既有的最小單位（到小數第 2 位）。
+// 除不盡的零頭全部給付款人；付款人未分攤時，給名單中第一位分攤者。
+// splitters: [{ name, value }]，依成員順序；value 為 null 表示空白。
+// 回傳每人的新金額；不需要處理時回傳 null。
+function calcCustomRest(total, splitters, payerName, currency) {
+  if (typeof total !== "number" || !isFinite(total) || total <= 0) return null;
+  if (!splitters || !splitters.length) return null;
+  var factor = currency === "TWD" ? 100 : 1;
+  var totalMinor = minorOf(total);
+  if (currency !== "TWD" && Math.abs(total - Math.round(total)) > 1e-8) return null;
+  var target = currency === "TWD" ? totalMinor : Math.round(total);
+  var enteredMinor = 0;
+  var invalid = false;
+  var parts = splitters.map(function (person) {
+    if (person.value == null) return 0;
+    var value = person.value;
+    if (typeof value !== "number" || !isFinite(value) || value < 0) { invalid = true; return 0; }
+    enteredMinor += minorOf(value);
+    return currency === "TWD" ? minorOf(value) : Math.round(value);
+  });
+  if (invalid) return null;
+  if (totalMinor === enteredMinor) return null;
+
+  var current = parts.reduce(function (sum, part) { return sum + part; }, 0);
+  var diff = target - current;
+  var payerIndex = -1;
+  splitters.forEach(function (person, i) { if (person.name === payerName) payerIndex = i; });
+
+  function apply(amount, active, add) {
+    var count = active.length;
+    var base = Math.floor(amount / count);
+    var extra = amount - base * count;
+    var receiver = active.indexOf(payerIndex) !== -1 ? payerIndex : active[0];
+    active.forEach(function (i) {
+      var change = base + (i === receiver ? extra : 0);
+      parts[i] += add ? change : -change;
+    });
+  }
+
+  var active = parts.map(function (_, i) { return i; });
+  if (diff > 0) {
+    apply(diff, active, true);
+  } else if (diff < 0) {
+    var remaining = -diff;
+    var first = true;
+    while (remaining > 0) {
+      // 第一次平均扣回所有分攤者（包含空白者），之後只由仍有金額的人承擔。
+      if (!first) active = parts.map(function (_, i) { return i; }).filter(function (i) { return parts[i] > 0; });
+      first = false;
+      if (!active.length) break;
+      apply(remaining, active, false);
+      remaining = 0;
+      parts.forEach(function (part, i) {
+        if (part < 0) {
+          remaining -= part;
+          parts[i] = 0;
+        }
+      });
+    }
+  }
+  return parts.map(function (part) { return part / factor; });
+}
+
+// 按下「剩餘平均補齊」：把總額與已填金額的差額平均分給所有勾選的分攤者，空白視為 0。
+function fillRestCustom() {
+  var totalParsed = parseAmountInput(document.getElementById("amount").value);
+  if (!(totalParsed.ok && totalParsed.value > 0)) return;
+  var inputs = customAmountInputs();
+  if (!inputs.length) return;
+  var order = state.members.map(function (member) { return member.name; });
+  var ordered = order.map(function (name) {
+    return inputs.filter(function (input) { return input.getAttribute("data-share-amount") === name; })[0];
+  }).filter(function (input) { return Boolean(input); });
+  inputs.forEach(function (input) { if (ordered.indexOf(input) === -1) ordered.push(input); });
+  var invalid = false;
+  var splitters = ordered.map(function (input) {
+    var parsed = parseAmountInput(input.value);
+    if (!parsed.empty && !parsed.ok) invalid = true;
+    return { name: input.getAttribute("data-share-amount"), value: parsed.ok ? parsed.value : null };
+  });
+  if (invalid) { updateCustomSplit(); return; }
+  var payer = selectedPeople(document.getElementById("payer"))[0] || "";
+  var currency = document.getElementById("currency").value === "TWD" ? "TWD" : "JPY";
+  var result = calcCustomRest(totalParsed.value, splitters, payer, currency);
+  if (!result) return;
+  ordered.forEach(function (input, i) { input.value = String(result[i]); });
+  updateCustomSplit();
+}
+
+function captureFormDraft() {
+  var box = document.getElementById("custom-split");
+  if (!box) return;
+  var amounts = {};
+  customAmountInputs().forEach(function (input) { amounts[input.getAttribute("data-share-amount")] = input.value; });
+  formDraft = {
+    editingId: formShownFor,
+    spentOn: document.getElementById("spentOn").value,
+    item: document.getElementById("item").value,
+    category: document.getElementById("category").value,
+    amount: document.getElementById("amount").value,
+    currency: document.getElementById("currency").value,
+    note: document.getElementById("note").value,
+    payer: selectedPeople(document.getElementById("payer")),
+    shares: selectedPeople(document.getElementById("shares")),
+    splitMode: splitModeNow(),
+    amounts: amounts,
+  };
+}
+
+function restoreFormDraft() {
+  if (!formDraft || !document.getElementById("save-form")) return;
+  var draft = formDraft;
+  formDraft = null;
+  if (draft.editingId !== (editingId || "")) return;
+  ["spentOn", "item", "category", "amount", "currency", "note"].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el && draft[id] != null) el.value = draft[id];
+  });
+  function applyPeople(containerId, names, single) {
+    var container = document.getElementById(containerId);
+    if (!container) return;
+    container.querySelectorAll(".person").forEach(function (button) {
+      var on = names.indexOf(button.getAttribute("data-person")) !== -1;
+      var index = state.members.findIndex(function (m) { return m.name === button.getAttribute("data-person"); });
+      button.className = on ? "person on" : "person";
+      button.style.background = on ? COLORS[(single ? index : 0) % COLORS.length] : "";
+    });
+  }
+  if (draft.payer.length) applyPeople("payer", draft.payer, true);
+  applyPeople("shares", draft.shares, false);
+  var box = document.getElementById("custom-split");
+  box.setAttribute("data-split-mode", draft.splitMode);
+  document.querySelectorAll("[data-split]").forEach(function (button) {
+    button.className = button.getAttribute("data-split") === draft.splitMode ? "on" : "";
+  });
+  document.getElementById("custom-rows").innerHTML = customRowsHtml(draft.shares, draft.amounts);
+  bindCustomAmountInputs();
+  updateCustomSplit();
+}
+
+function people(selected, single) {
+  return state.members.map(function (member, index) {
+    var on = selected.indexOf(member.name) !== -1;
+    return '<button type="button" class="person' + (on ? " on" : "") + '" data-person="' + esc(member.name) + '" data-single="' + (single ? "1" : "0") + '" style="' + (on ? "background:" + COLORS[index % COLORS.length] : "") + '">' + esc(member.name) + "</button>";
+  }).join("");
+}
+
+function receiptHtml() {
+  var lock = receiptBusy ? " disabled" : "";
+  var body = '<div class="row"><label class="primary' + (receiptBusy ? " busy-btn" : "") + '" style="text-align:center;line-height:2.8rem;margin:0" aria-disabled="' + (receiptBusy ? "true" : "false") + '">📷 拍照<input id="photo-camera" type="file" accept="image/*" capture="environment" class="hidden"' + lock + '></label>' +
+    '<label class="primary' + (receiptBusy ? " busy-btn" : "") + '" style="text-align:center;line-height:2.8rem;margin:0" aria-disabled="' + (receiptBusy ? "true" : "false") + '">🖼️ 上傳圖片<input id="photo-upload" type="file" accept="image/*" class="hidden"' + lock + '></label>' +
+    '<button class="ghost' + (receiptBusy ? " busy-btn" : "") + '" id="sample" type="button"' + lock + '>使用範例收據</button></div>' +
+    (receiptBusy ? '<div class="receipt-loading" id="receipt-loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span class="receipt-stage">' + esc(receiptStage) + "</span></div>" : "") +
+    '<p class="muted">照片會送給 Gemini 免費額度，讀出日期、總額和每一行，品名翻成繁體中文並保留原文。稅金和折扣按金額比例攤進品項，確認後才入帳。</p>';
+  if (!receipt) return body;
+  var extraction = receipt.extraction || {};
+  var items = (receipt.distributed && receipt.distributed.items) || [];
+  body += '<div class="card"><label>日期</label><input id="r-date" type="date" value="' + esc(extraction.date || todayLocalIso()) + '">' +
+    '<label>店家</label><input id="r-merchant" value="' + esc(extraction.merchant || "") + '">' +
+    '<label>類型</label><input id="r-category" value="餐飲">' +
+    '<label>總額</label><div class="row"><input id="r-total" value="' + esc(extraction.total || "") + '"><select id="r-currency"><option' + (extraction.currency !== "TWD" ? " selected" : "") + '>JPY</option><option' + (extraction.currency === "TWD" ? " selected" : "") + ">TWD</option></select></div>" +
+    '<label>誰付的</label><div class="chips" id="payer">' + people([receipt.draft && receipt.draft.payer ? receipt.draft.payer : state.members[0].name], true) + "</div></div>";
+  ensureReceiptCards();
+  (receipt.distributed.warnings || []).forEach(function (warning) {
+    body += '<div class="banner warn">' + esc(warning) + "</div>";
+  });
+  (extraction.lines || []).forEach(function (line) {
+    if (line.kind === "item") return;
+    body += '<p class="muted">' + esc(line.nameZh || line.name) + " " + esc(line.price) + " · " + (line.kind === "tax" || line.kind === "discount" ? "會按比例攤進品項" : "不入帳") + "</p>";
+  });
+  var view = receiptDiscountView();
+  items.forEach(function (item, index) {
+    var card = receipt.cards[index];
+    var isDiscount = Boolean(card.isDiscount);
+    body += '<div class="card' + (isDiscount ? " discount" : "") + '" data-item="' + index + '"><div class="line"><b>' + esc(card.name) + "</b><span>" + esc(item.amount) + '</span></div><p class="muted">原文 ' + esc(item.name) + "</p>" +
+      (isDiscount ? '<p class="muted">已標成折扣：金額會按比例從其他品項扣掉，這張不會入帳。</p>' : "") +
+      '<label>入帳金額</label><input class="r-amount" value="' + esc(view.amounts[index]) + '"' + (isDiscount ? " disabled" : "") + ">" +
+      '<label>繁中品名</label><input class="r-name" value="' + esc(card.name) + '">' +
+      '<div class="chips">' + people(card.members, false) + "</div>" +
+      '<button class="ghost r-discount" type="button" data-discount="' + index + '">' + (isDiscount ? "取消折扣" : "這是折扣") + "</button></div>";
+  });
+  body += '<button class="primary" id="save-receipt" type="button">入帳 ' + view.count + " 項</button>";
+  return body;
+}
+
+
+// Client copy of ReceiptMath.applyDiscountToggles / allocateByWeights (Apps Script .js files
+// are not loaded in the browser). Keep in sync with ReceiptMath.js.
+function clientMinorFactor(currency) {
+  return currency === "JPY" ? 1 : 100;
+}
+
+function clientAllocateByWeights(total, weights) {
+  var count = weights.length;
+  if (!count) return [];
+  var safe = weights.map(function (weight) { return Math.max(0, Math.round(weight)); });
+  var sum = safe.reduce(function (acc, weight) { return acc + weight; }, 0);
+  if (sum === 0) return clientAllocateByWeights(total, safe.map(function () { return 1; }));
+  var base = safe.map(function (weight) { return Math.floor((total * weight) / sum); });
+  var remainder = total - base.reduce(function (acc, part) { return acc + part; }, 0);
+  var ranked = safe
+    .map(function (weight, index) { return { index: index, mod: (total * weight) % sum }; })
+    .sort(function (a, b) { return b.mod - a.mod || a.index - b.index; });
+  for (var i = 0; i < ranked.length && remainder > 0; i++) {
+    base[ranked[i].index] += 1;
+    remainder -= 1;
+  }
+  return base;
+}
+
+function applyDiscountToggles(entries, currency) {
+  var factor = clientMinorFactor(currency);
+  var list = entries || [];
+  var base = list.map(function (entry) {
+    var n = Number(entry && entry.amount);
+    return isFinite(n) ? Math.round(n * factor) : 0;
+  });
+  var discount = 0;
+  var targets = [];
+  list.forEach(function (entry, index) {
+    if (entry && entry.isDiscount) discount += Math.abs(base[index]);
+    else targets.push(index);
+  });
+  var result = base.slice();
+  if (discount > 0 && targets.length) {
+    var shares = clientAllocateByWeights(discount, targets.map(function (index) { return Math.abs(base[index]); }));
+    targets.forEach(function (index, k) { result[index] = base[index] - shares[k]; });
+  }
+  return {
+    amounts: result.map(function (minor) { return minor / factor; }),
+    included: list.map(function (entry) { return !(entry && entry.isDiscount); }),
+    count: targets.length,
+  };
+}
+
+function receiptCurrency() {
+  var select = document.getElementById("r-currency");
+  if (select) return select.value === "TWD" ? "TWD" : "JPY";
+  var extraction = (receipt && receipt.extraction) || {};
+  return extraction.currency === "TWD" ? "TWD" : "JPY";
+}
+
+function ensureReceiptCards() {
+  if (!receipt || receipt.cards) return;
+  var items = (receipt.distributed && receipt.distributed.items) || [];
+  receipt.cards = items.map(function (item) {
+    return {
+      base: item.amount,
+      isDiscount: false,
+      name: item.nameZh,
+      members: state.members.map(function (m) { return m.name; }),
+    };
+  });
+}
+
+function receiptDiscountView() {
+  ensureReceiptCards();
+  return applyDiscountToggles((receipt.cards || []).map(function (card) {
+    return { amount: card.base, isDiscount: card.isDiscount };
+  }), receiptCurrency());
+}
+
+// Remember what the user typed before a re-render.
+function captureReceiptDraft() {
+  if (!receipt || !receipt.cards) return;
+  var view = receiptDiscountView();
+  var factor = clientMinorFactor(receiptCurrency());
+  document.querySelectorAll("[data-item]").forEach(function (cardEl) {
+    var index = Number(cardEl.getAttribute("data-item"));
+    var card = receipt.cards[index];
+    if (!card) return;
+    card.name = cardEl.querySelector(".r-name").value;
+    card.members = selectedPeople(cardEl.querySelector(".chips"));
+    if (card.isDiscount) return;
+    var typed = Number(cardEl.querySelector(".r-amount").value);
+    if (!isFinite(typed)) return;
+    // typed value already has the discount share removed; recover the base amount.
+    card.base = (Math.round(typed * factor) + Math.round((Number(card.base) - Number(view.amounts[index])) * factor)) / factor;
+  });
+  var draft = {};
+  ["r-date", "r-merchant", "r-category", "r-total", "r-currency"].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) draft[id] = el.value;
+  });
+  var payer = document.getElementById("payer");
+  if (payer) draft.payer = selectedPeople(payer)[0] || "";
+  receipt.draft = draft;
+}
+
+function restoreReceiptDraft() {
+  if (!receipt || !receipt.draft || mode !== "receipt" || tab !== "entry") return;
+  var draft = receipt.draft;
+  ["r-date", "r-merchant", "r-category", "r-total", "r-currency"].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el && draft[id] != null) el.value = draft[id];
+  });
+}
+
+function ledgerHtml() {
+  var cards = state.summary.balances.map(function (balance, index) {
+    return '<div class="mini"><div style="color:' + COLORS[index % COLORS.length] + '">' + esc(balance.name) + "</div><b>" + esc(balance.owedText) + '</b><div class="muted">已付 ' + esc(balance.paidText) + "</div></div>";
+  }).join("");
+  var groups = {};
+  var order = [];
+  state.expenses.forEach(function (expense) {
+    if (!groups[expense.spentOn]) { groups[expense.spentOn] = []; order.push(expense.spentOn); }
+    groups[expense.spentOn].push(expense);
+  });
+  var list = order.map(function (date) {
+    return "<h3>" + esc(date.slice(5).replace("-", "/")) + "</h3>" + groups[date].map(function (expense) {
+      return '<article class="card"><div class="line"><div><b>' + esc(expense.item) + "</b>" +
+        (expense.item !== expense.category ? '<div class="muted">' + esc(expense.category) + "</div>" : "") +
+        "</div><div>" + esc(formatMoneyClient(expense)) + "</div></div><p>" + esc(expense.payerName) + "付 · " + esc(expense.memberNames.join("、")) + "</p>" +
+        (expense.splitMode === "custom" ? '<p class="muted custom-note">自訂金額：' + esc((expense.customShares || []).map(function (share) { return share.name + " " + formatShareClient(share.amount, expense.currency); }).join("、")) + "</p>" : "") +
+        (expense.note ? '<p class="muted">' + esc(expense.note) + "</p>" : "") +
+        '<button class="ghost" type="button" data-edit="' + esc(expense.id) + '">修改</button> <button class="danger" type="button" data-del="' + esc(expense.id) + '">刪除</button></article>';
+    }).join("");
+  }).join("");
+  return '<div class="total"><div class="muted">這趟合計</div><b>' + esc(state.summary.totalText) + "</b></div>" +
+    '<div class="scroll">' + cards + "</div>" +
+    (state.expenses.length ? list : '<div class="card">還沒有帳目。用指令、表單或收據照片記第一筆。</div>');
+}
+
+function settleHtml() {
+  var rows = state.summary.balances.map(function (balance) {
+    var label = balance.direction === "receive" ? "應收 " + balance.netText : balance.direction === "pay" ? "應付 " + balance.netText : "兩平";
+    var tone = balance.direction === "receive" ? "amt-recv" : balance.direction === "pay" ? "amt-owe" : "amt-even";
+    return '<article class="card"><div class="line"><b>' + esc(balance.name) + '</b><span class="' + tone + '">' + esc(label) + "</span></div><p class=\"muted\">已付 " + esc(balance.paidText) + " · 應付 " + esc(balance.owedText) + "</p></article>";
+  }).join("");
+  var transfers = state.summary.transfers.length
+    ? state.summary.transfers.map(function (transfer) {
+        return "<li>" + esc(transfer.fromName) + " 付給 " + esc(transfer.toName) + " <b>" + esc(transfer.text) + "</b></li>";
+      }).join("")
+    : "<li>目前已經平衡，不用再轉帳。</li>";
+  return "<h2>誰該付給誰</h2><p class=\"muted\">已付減掉自己該分攤的。正數是別人要補給他。</p>" + rows +
+    '<section class="card"><b>建議轉帳</b><ol>' + transfers + "</ol></section>" +
+    '<button class="primary" id="csv" type="button">匯出 CSV</button>';
+}
+
+function settingsHtml() {
+  var members = state.members.map(function (member) {
+    return '<div class="row"><input class="member" data-from="' + esc(member.name) + '" value="' + esc(member.name) + '"></div>';
+  }).join("");
+  return '<label>行程名稱</label><input id="set-name" value="' + esc(state.trip.name) + '">' +
+    '<div class="row"><div><label>開始</label><input id="set-start" type="date" value="' + esc(state.trip.startDate) + '"></div><div><label>結束</label><input id="set-end" type="date" value="' + esc(state.trip.endDate) + '"></div></div>' +
+    '<label>1 日圓 = 多少台幣</label><input id="set-rate" inputmode="decimal" value="' + esc(state.trip.rateText) + '">' +
+    "<label>成員</label>" + members +
+    '<div class="row"><input id="new-member" placeholder="新成員"><button class="ghost" id="add-member" type="button">加入</button></div>' +
+    '<button class="primary" id="save-settings" type="button">儲存設定</button>' +
+    '<section class="card"><b>分享連結</b><p style="word-break:break-all">' + esc(WEB_APP_URL || "部署成網頁應用程式後，這裡會出現 /exec 網址") + "</p>" +
+    '<p class="muted">誰有這條連結都能改帳。執行時用的是你的 Google 帳號，朋友不用登入。</p>' +
+    '<button class="ghost" id="copy" type="button">複製連結</button></section>' +
+    '<section class="card"><b>收據辨識</b><p class="muted">' + (state.receipt.ready ? "已設定模型金鑰（" + esc(state.receipt.provider) + "）。" : "尚未設定 GEMINI_API_KEY。範例收據仍可用，真的照片要先到指令碼屬性貼上免費金鑰。") + "</p></section>";
+}
+
+function formatMoneyClient(expense) {
+  if (expense.currency === "JPY") return "¥" + Number(expense.amount).toLocaleString("zh-TW") + " → NT$" + Math.round(expense.twdCents / 100).toLocaleString("zh-TW");
+  return "NT$" + Math.round(expense.twdCents / 100).toLocaleString("zh-TW");
+}
+
+function formatShareClient(amount, currency) {
+  var text = Number(amount).toLocaleString("zh-TW", { maximumFractionDigits: 2 });
+  return currency === "JPY" ? "¥" + text : "NT$" + text;
+}
+
+function findExpense(id) {
+  for (var i = 0; i < state.expenses.length; i++) if (state.expenses[i].id === id) return state.expenses[i];
+  return null;
+}
+
+function selectedPeople(container) {
+  return Array.prototype.map.call(container.querySelectorAll(".person.on"), function (button) {
+    return button.getAttribute("data-person");
+  });
+}
+
+function bind() {
+  document.querySelectorAll("#nav button").forEach(function (button) {
+    button.onclick = function () {
+      tab = button.getAttribute("data-tab");
+      notice = "";
+      errorText = "";
+      if (tab !== "entry") editingId = "";
+      window.scrollTo(0, 0);
+      render();
+    };
+  });
+  document.getElementById("share").onclick = function () {
+    copyLink();
+  };
+  document.querySelectorAll("[data-mode]").forEach(function (button) {
+    button.onclick = function () {
+      mode = button.getAttribute("data-mode");
+      editingId = "";
+      formDraft = null;
+      render();
+    };
+  });
+  document.querySelectorAll("[data-example]").forEach(function (button) {
+    button.onclick = function () {
+      document.getElementById("command").value = button.getAttribute("data-example");
+      schedulePreview();
+    };
+  });
+  var command = document.getElementById("command");
+  if (command) {
+    command.oninput = function () {
+      commandDraft = command.value;
+      schedulePreview();
+    };
+    document.getElementById("save-command").onclick = function () {
+      call("addCommand", [command.value], function () { mode = "command"; });
+    };
+  }
+  document.querySelectorAll(".person").forEach(function (button) {
+    button.onclick = function () {
+      var single = button.getAttribute("data-single") === "1";
+      if (single) {
+        button.parentNode.querySelectorAll(".person").forEach(function (peer) { peer.className = "person"; peer.style.background = ""; });
+        button.className = "person on";
+        button.style.background = COLORS[state.members.findIndex(function (m) { return m.name === button.getAttribute("data-person"); }) % COLORS.length];
+      } else {
+        var on = button.className.indexOf(" on") !== -1;
+        button.className = on ? "person" : "person on";
+        button.style.background = on ? "" : COLORS[0];
+        if (button.parentNode && button.parentNode.id === "shares") syncCustomRows();
+      }
+    };
+  });
+  document.querySelectorAll("[data-split]").forEach(function (button) {
+    button.onclick = function () {
+      var next = button.getAttribute("data-split");
+      var box = document.getElementById("custom-split");
+      if (!box) return;
+      box.setAttribute("data-split-mode", next);
+      document.querySelectorAll("[data-split]").forEach(function (peer) {
+        peer.className = peer.getAttribute("data-split") === next ? "on" : "";
+      });
+      updateCustomSplit();
+    };
+  });
+  if (document.getElementById("custom-split")) {
+    bindCustomAmountInputs();
+    ["amount"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener("input", updateCustomSplit);
+    });
+    var currencySelect = document.getElementById("currency");
+    if (currencySelect) currencySelect.addEventListener("change", updateCustomSplit);
+    var fill = document.getElementById("fill-rest");
+    if (fill) fill.onclick = fillRestCustom;
+    updateCustomSplit();
+  }
+  var saveForm = document.getElementById("save-form");
+  if (saveForm) saveForm.onclick = function () {
+    var custom = splitModeNow() === "custom";
+    var check = custom ? customSplitCheck() : null;
+    if (custom && !check.ok) {
+      updateCustomSplit();
+      errorText = "自訂金額還沒對上總額，請檢查每人金額";
+      var banner = document.getElementById("banner");
+      if (banner) banner.innerHTML = '<div class="banner bad">' + esc(errorText) + "</div>";
+      return;
+    }
+    call("saveExpense", [{
+      id: editingId,
+      spentOn: document.getElementById("spentOn").value,
+      item: document.getElementById("item").value,
+      category: document.getElementById("category").value,
+      amount: Number(document.getElementById("amount").value),
+      currency: document.getElementById("currency").value,
+      payerName: selectedPeople(document.getElementById("payer"))[0] || "",
+      memberNames: selectedPeople(document.getElementById("shares")),
+      splitMode: custom ? "custom" : "equal",
+      customShares: custom ? check.shares : [],
+      note: document.getElementById("note").value,
+    }], function () { editingId = ""; tab = "ledger"; resetFormAfterSave = true; });
+  };
+  ["photo-camera", "photo-upload"].forEach(function (id) {
+    var photo = document.getElementById(id);
+    if (photo) photo.onchange = function () {
+      var file = photo.files && photo.files[0];
+      if (!file) return;
+      if (receiptBusy) { photo.value = ""; return; }
+      receiptBusy = true;
+      receiptStage = "正在壓縮照片…";
+      errorText = "";
+      render();
+      var compressed;
+      try {
+        compressed = compress(file);
+      } catch (err) {
+        compressed = Promise.reject(err);
+      }
+      compressed.then(function (dataUrl) {
+        receiptStage = "正在辨識收據，請稍候…";
+        render();
+        var parts = dataUrl.split(",");
+        call("extractReceipt", [{ base64: parts[1], mime: "image/jpeg" }]);
+      }).catch(function (err) {
+        receiptBusy = false;
+        receiptStage = "";
+        clearReceiptInputs();
+        errorText = err && err.message === "too big" ? "照片太大，請裁近一點再試" : "無法讀取這張照片，請改用 JPG 或 PNG";
+        render();
+      });
+    };
+  });
+  var sample = document.getElementById("sample");
+  if (sample) sample.onclick = function () {
+    if (receiptBusy) return;
+    receiptBusy = true;
+    receiptStage = "正在辨識收據，請稍候…";
+    errorText = "";
+    render();
+    call("extractReceipt", [{ sample: true }]);
+  };
+  document.querySelectorAll("[data-discount]").forEach(function (button) {
+    button.onclick = function () {
+      var index = Number(button.getAttribute("data-discount"));
+      captureReceiptDraft();
+      var card = receipt.cards[index];
+      if (!card) return;
+      card.isDiscount = !card.isDiscount;
+      render();
+    };
+  });
+  var receiptCurrencySelect = document.getElementById("r-currency");
+  if (receiptCurrencySelect) receiptCurrencySelect.onchange = function () {
+    captureReceiptDraft();
+    render();
+  };
+  var saveReceipt = document.getElementById("save-receipt");
+  if (saveReceipt) saveReceipt.onclick = function () {
+    var cards = document.querySelectorAll("[data-item]");
+    var items = [];
+    Array.prototype.forEach.call(cards, function (card, index) {
+      if (receipt.cards && receipt.cards[index] && receipt.cards[index].isDiscount) return;
+      var original = receipt.distributed.items[index];
+      items.push({
+        item: card.querySelector(".r-name").value,
+        original: original.name,
+        amount: Number(card.querySelector(".r-amount").value),
+        memberNames: selectedPeople(card.querySelector(".chips")),
+      });
+    });
+    if (!items.length) { errorText = "至少要留下一個品項"; render(); return; }
+    call("confirmReceipt", [{
+      spentOn: document.getElementById("r-date").value,
+      merchant: document.getElementById("r-merchant").value,
+      category: document.getElementById("r-category").value || "餐飲",
+      currency: document.getElementById("r-currency").value === "TWD" ? "TWD" : "JPY",
+      payerName: selectedPeople(document.getElementById("payer"))[0] || "",
+      items: items,
+    }], function () { receipt = null; tab = "ledger"; });
+  };
+  document.querySelectorAll("[data-edit]").forEach(function (button) {
+    button.onclick = function () { editingId = button.getAttribute("data-edit"); tab = "entry"; mode = "form"; render(); };
+  });
+  document.querySelectorAll("[data-del]").forEach(function (button) {
+    button.onclick = function () {
+      if (!window.confirm("刪掉這一筆？它會從大家的結算拿掉。")) return;
+      call("deleteExpense", [button.getAttribute("data-del")], null, button.getAttribute("data-del"));
+    };
+  });
+  var csv = document.getElementById("csv");
+  if (csv) csv.onclick = function () { call("exportCsv", []); };
+  var addMember = document.getElementById("add-member");
+  if (addMember) addMember.onclick = function () {
+    var name = document.getElementById("new-member").value.trim();
+    if (!name) return;
+    var row = document.createElement("div");
+    row.className = "row";
+    row.innerHTML = '<input class="member" data-from="" value="' + esc(name) + '">';
+    addMember.parentNode.parentNode.insertBefore(row, addMember.parentNode);
+    document.getElementById("new-member").value = "";
+  };
+  var saveSettingsButton = document.getElementById("save-settings");
+  if (saveSettingsButton) saveSettingsButton.onclick = function () {
+    call("saveSettings", [{
+      name: document.getElementById("set-name").value,
+      startDate: document.getElementById("set-start").value,
+      endDate: document.getElementById("set-end").value,
+      rate: Number(document.getElementById("set-rate").value),
+      members: Array.prototype.map.call(document.querySelectorAll(".member"), function (input) {
+        return { from: input.getAttribute("data-from") || "", name: input.value };
+      }),
+    }]);
+  };
+  var copy = document.getElementById("copy");
+  if (copy) copy.onclick = copyLink;
+}
+
+function copyLink() {
+  var url = WEB_APP_URL || location.href;
+  if (navigator.clipboard && url) navigator.clipboard.writeText(url);
+  notice = url ? "已複製連結" : "還沒有部署網址";
+  var banner = document.getElementById("banner");
+  if (banner) banner.innerHTML = '<div class="banner ok">' + esc(notice) + "</div>";
+}
+
+function restoreCommand() {
+  var box = document.getElementById("command");
+  if (!box || document.activeElement === box) return;
+  if (box.value !== commandDraft) box.value = commandDraft;
+}
+
+function schedulePreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(function () {
+    if (!commandDraft.trim()) {
+      preview = null;
+      render();
+      restoreCommand();
+      return;
+    }
+    call("previewCommand", [commandDraft]);
+  }, 280);
+}
+
+function downloadCsv(text) {
+  var blob = new Blob([text], { type: "text/csv;charset=utf-8" });
+  var link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = (state && state.trip ? state.trip.name : "旅帳") + ".csv";
+  link.click();
+}
+
+function clearReceiptInputs() {
+  ["photo-camera", "photo-upload"].forEach(function (id) {
+    var input = document.getElementById(id);
+    if (input) input.value = "";
+  });
+}
+
+function compress(file) {
+  return new Promise(function (resolve, reject) {
+    var image = new Image();
+    image.onload = function () {
+      var canvas = document.createElement("canvas");
+      var scale = Math.min(1, 1600 / Math.max(image.width, image.height));
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      var quality = 0.85;
+      var url = canvas.toDataURL("image/jpeg", quality);
+      while (url.length > 1500000 && quality > 0.45) {
+        quality -= 0.1;
+        url = canvas.toDataURL("image/jpeg", quality);
+      }
+      if (url.length > 3000000) reject(new Error("too big"));
+      else resolve(url);
+    };
+    image.onerror = reject;
+    image.src = URL.createObjectURL(file);
+  });
+}
+
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { setupPullToRefresh(); boot(); });
+else { setupPullToRefresh(); boot(); }
+</script>
