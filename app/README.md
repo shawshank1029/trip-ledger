@@ -2,7 +2,7 @@
 
 這裡是旅帳記帳網頁 App 的 Google Apps Script 程式碼。repo 根目錄的其他檔案是「我的旅帳」列表網站（GitHub Pages），只負責把每一趟的 Apps Script 網頁嵌進頁面；真正記帳、結算的程式在這個 `app/` 資料夾。
 
-目前版本：**Beta v0.15**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.15」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
+目前版本：**Beta v0.16**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.16」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 ## 檔案
 
@@ -35,6 +35,7 @@ cd app
 node tests/ledger.test.js
 node tests/custom_split.test.js
 node tests/fill_rest.test.js
+node tests/sync_edit_delete.test.js
 ```
 
 ## 上線方式
@@ -46,3 +47,21 @@ node tests/fill_rest.test.js
 5. 手機上請把旅帳從背景完全關閉後重開，才會載入新版畫面；底部的版號可以用來確認是否已是新版。
 
 每次上線後，請同步更新 `gas/App.html` 的 `APP_VERSION`、`CHANGELOG.md`，並打上版本標籤（例如 `v0.14-beta`）。
+
+## 與「工作表1」的同步（v0.16 起）
+
+- 在 App 新增帳目時，「工作表1」會新增一列，並在該列 Z 欄寫入這筆帳的 id（Z1 標題為「App帳目id」，字色淺灰）。
+- 在 App 修改帳目時，用 Z 欄的 id 找到對應列並更新：日期、項目、類型、金額（日幣寫 D 欄，台幣寫 F 欄）、備註、平分人數、各人分攤、支付者。F、I、J、K 欄的公式不動。
+- 在 App 刪除帳目時，清除對應列的資料（保留公式），不刪整列。
+- 找不到連結的帳：修改時若能用「日期＋項目＋金額＋支付者＋分攤」唯一對到一列尚未連結的資料，就更新那一列並補上 id；完全找不到才新增一列。刪除時若找不到連結，不動「工作表1」。對應不明確時不寫入，並在 App 顯示提醒。
+
+### 一次性連結舊資料：`linkSheet1Rows()`
+
+舊帳目在 Z 欄還沒有 id，所以上線 v0.16 後請手動執行一次連結：
+
+1. 打開 Apps Script 編輯器，上方函式選單選 `linkSheet1Rows`，按「執行」。不帶參數就是**試跑**，只在「執行記錄」列出結果，不會寫入任何資料。
+2. 看記錄：確認「可連結」的列正確，並檢查「無法判斷」「找不到對應」的項目。
+3. 確認沒問題後，在編輯器暫時執行 `linkSheet1Rows(false)`（例如新增一個小函式 `function linkSheet1RowsWrite() { return linkSheet1Rows(false); }` 再執行它），才會把 id 寫進 Z 欄。
+4. 再執行一次 `linkSheet1Rows()`，確認「原本已連結」的數量正確。
+
+這個函式不會在部署或開啟 App 時自動執行。只連結兩邊都只有一筆、內容完全一致的資料；重複或找不到的只列出，不會猜。

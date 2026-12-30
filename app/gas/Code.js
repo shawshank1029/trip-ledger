@@ -89,8 +89,8 @@ function saveExpense(input) {
 function deleteExpense(id) {
   return withLock_(function () {
     ensureSetup_();
-    deleteExpenseById_(id);
-    return pack_("已刪除");
+    var warning = deleteExpenseById_(id);
+    return pack_("已刪除", warning);
   });
 }
 
@@ -140,7 +140,7 @@ function confirmReceipt(payload) {
         source: "收據",
         sourceRow: "",
       });
-      appendWarnings_(warnings, syncExpenseToLegacy_(clean, trip));
+      appendWarnings_(warnings, syncExpenseToLegacy_(clean, trip, expenseId));
     });
     appendReceiptLines_(receiptId, payload, expenseIds);
     return pack_("收據已入帳", warnings.join("；"));

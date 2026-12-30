@@ -57,10 +57,10 @@ function makeEnv(opts = {}) {
   for (const f of ['Parser', 'Money', 'ReceiptMath', 'SheetStore', 'Code']) vm.runInContext(fs.readFileSync(path.join(GAS, f + '.js'), 'utf8'), ctx, { filename: f });
   return { ctx, sheets, call: (code) => vm.runInContext(code, ctx) };
 }
-function legacySnapshot(env) { return JSON.stringify(env.sheets['工作表1'] ? env.sheets['工作表1'].data : null, (k, v) => v === null ? '' : v); }
+function legacySnapshot(env) { const d = env.sheets['工作表1'] ? env.sheets['工作表1'].data.map(r => { r = r.slice(); while (r.length && (r[r.length - 1] === '' || r[r.length - 1] == null)) r.pop(); return r; }) : null; return JSON.stringify(d, (k, v) => v === null ? '' : v); }
 function appRows(env) { return env.sheets['App資料'].data.filter(r => r[0] && r[0] !== 'id'); }
 function col(letter) { let n = 0; for (const ch of letter) n = n * 26 + ch.charCodeAt(0) - 64; return n; }
-function rowObj(env, r) { const row = env.sheets['工作表1'].data[r - 1]; const o = {}; 'ABCDEFGHIJKLMNOPQRS'.split('').forEach(L => { o[L] = row[col(L) - 1]; }); return o; }
+function rowObj(env, r) { const row = env.sheets['工作表1'].data[r - 1]; const o = {}; 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(L => { o[L] = row[col(L) - 1]; }); return o; }
 
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
@@ -179,7 +179,7 @@ test('sync JPY entry: row values and column positions', () => {
   assert.equal(o.H, 5); assert.equal(o.R, '小明');
   assert.deepEqual([o.L, o.M, o.N, o.O, o.P], [3150, 3150, 3150, 3150, 3150]);
   ['E', 'I', 'J', 'K', 'Q', 'S'].forEach(L => assert.ok(!rows.writes.some(w => w.c === col(L)), 'wrote ' + L));
-  assert.ok(rows.writes.every(w => w.r >= 3));
+  assert.ok(rows.writes.every(w => w.r >= 3 || (w.r === 1 && w.c === col('Z'))), 'only Z1 header may be written above row 3');
   assert.equal(out.warning, '');
   // shares equal app shares
   const app = out.state.expenses.find(e => e.item === '滑雪票');
@@ -251,17 +251,19 @@ test('receipt save syncs each item as one row', () => {
   assert.equal(appRows(env).length, 2);
   assert.equal(out.notice, '收據已入帳');
 });
-test('no sync on edit or delete', () => {
+test('v0.16: edit and delete sync to the linked 工作表1 row', () => {
   const env = makeEnv();
   env.call(`saveExpense({spentOn:'2026-12-27',item:'a',category:'a',amount:100,currency:'TWD',payerName:'小明',memberNames:${JSON.stringify(NAMES)}})`);
   const id = appRows(env)[0][0];
-  const before = legacySnapshot(env);
+  assert.equal(rowObj(env, 3).Z, id);
   env.call(`saveExpense({id:${JSON.stringify(id)},spentOn:'2026-12-27',item:'a改',category:'a',amount:200,currency:'TWD',payerName:'小明',memberNames:${JSON.stringify(NAMES)}})`);
   assert.equal(appRows(env)[0][2], 'a改');
-  assert.equal(legacySnapshot(env), before);
+  assert.equal(rowObj(env, 3).B, 'a改');
+  assert.equal(rowObj(env, 3).F, 200);
   env.call(`deleteExpense(${JSON.stringify(id)})`);
   assert.equal(appRows(env).length, 0);
-  assert.equal(legacySnapshot(env), before);
+  assert.equal(rowObj(env, 3).B, '');
+  assert.equal(rowObj(env, 3).F, '=D3*E$2');
 });
 test('missing 工作表1: silent skip', () => {
   const env = makeEnv({ legacy: false });

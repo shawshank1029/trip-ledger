@@ -6,7 +6,8 @@
  * F 台幣, G 備註, H 平分人數, I 平分參考(JPY), J 平分參考(TWD),
  * K 檢查, then the first name block (小明…小靜) is each person's share,
  * R 支付者. A second name block after 支付者 is the balance formulas.
- * This file never calls setValue on that sheet.
+ * Since v0.16 this file also updates or clears the linked row when an entry is edited or deleted,
+ * and writes the entry id into column Z (App帳目id) to keep the link.
  */
 // 綁定在試算表上的專案會直接用 getActiveSpreadsheet()；只有獨立專案才需要在這裡填試算表 ID。
 var SPREADSHEET_ID = "";
@@ -228,6 +229,10 @@ function isoFromSheetValue_(value) {
     var tz = spreadsheet_().getSpreadsheetTimeZone() || "Asia/Taipei";
     return Utilities.formatDate(value, tz, "yyyy-MM-dd");
   }
+  if (typeof value === "number" && isFinite(value) && value > 20000 && value < 80000) {
+    var serial = new Date(Math.round((value - 25569) * 86400000));
+    return serial.getUTCFullYear() + "-" + pad2_(serial.getUTCMonth() + 1) + "-" + pad2_(serial.getUTCDate());
+  }
   var text = String(value || "").trim();
   if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10);
   var md = text.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
@@ -382,63 +387,481 @@ function publicState_() {
 }
 
 
+// ---------------------------------------------------------------------------
+// v0.16：App資料 與 工作表1 的連結（工作表1 Z 欄「App帳目id」）
+// 每一筆 App 帳目的 id 寫在工作表1 同一列的 Z 欄。之後修改／刪除都用 id 找列，
+// 所以有人手動插入、刪除或重新排序工作表1 的列，連結也不會跑掉。
+// Z 欄只放 id，不影響 A–X 的公式與總計。
+// ---------------------------------------------------------------------------
+var LEGACY_ID_COL = 26; // Z
+var LEGACY_ID_HEADER = "App帳目id";
+var LEGACY_FORMULA_COLS = { 6: 1, 9: 1, 10: 1, 11: 1 }; // F, I, J, K：只放公式，永遠不清除
+
+function legacySyncFail_(action, reason) {
+  return "這筆已在 App " + action + "，但沒有同步到工作表1：" + reason;
+}
+
+function legacyIdText_(value) {
+  return String(value == null ? "" : value).trim();
+}
+
+// 讀出工作表1 的欄位位置、成員欄與每一列（第 3 列起）的內容與 Z 欄 id。
+function legacyTable_() {
+  var sheet = spreadsheet_().getSheetByName(LEGACY_TAB);
+  if (!sheet) return null;
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (cell) {
+    return String(cell || "").trim();
+  });
+  var index = headerIndex_(headers);
+  var payerCol = index["支付者"];
+  if (payerCol == null) return { sheet: sheet, error: "工作表1 找不到「支付者」欄" };
+  var memberCols = {};
+  for (var c = 0; c < payerCol; c++) {
+    if (!headers[c] || LEGACY_LABELS[headers[c]] || headers[c] === "檢查" || LEGACY_FORMULA_COLS[c + 1]) continue;
+    if (memberCols[headers[c]] == null) memberCols[headers[c]] = c;
+  }
+  var lastRow = Math.max(sheet.getLastRow(), 2);
+  var width = Math.max(lastCol, LEGACY_ID_COL);
+  var values = sheet.getRange(1, 1, lastRow, width).getValues();
+  var rows = [];
+  for (var r = 3; r <= lastRow; r++) {
+    var row = values[r - 1] || [];
+    rows.push({
+      row: r,
+      values: row,
+      id: legacyIdText_(row[LEGACY_ID_COL - 1]),
+      item: String(row[index["項目"]] == null ? "" : row[index["項目"]]).trim(),
+    });
+  }
+  return {
+    sheet: sheet,
+    headers: headers,
+    index: index,
+    payerCol: payerCol,
+    memberCols: memberCols,
+    members: Object.keys(memberCols),
+    rows: rows,
+    lastRow: lastRow,
+    idHeader: legacyIdText_((values[0] || [])[LEGACY_ID_COL - 1]),
+  };
+}
+
+function legacyRowsWithId_(table, id) {
+  return table.rows.filter(function (entry) { return entry.id === id; }).map(function (entry) { return entry.row; });
+}
+
+function ensureLegacyIdColumn_(sheet) {
+  if (typeof sheet.getMaxColumns === "function" && typeof sheet.insertColumnsAfter === "function") {
+    var max = sheet.getMaxColumns();
+    if (max < LEGACY_ID_COL) sheet.insertColumnsAfter(max, LEGACY_ID_COL - max);
+  }
+}
+
+function writeLegacyId_(table, row, id) {
+  var sheet = table.sheet;
+  ensureLegacyIdColumn_(sheet);
+  if (!table.idHeader) {
+    sheet.getRange(1, LEGACY_ID_COL).setValue(LEGACY_ID_HEADER);
+    table.idHeader = LEGACY_ID_HEADER;
+  }
+  var cell = sheet.getRange(row, LEGACY_ID_COL);
+  cell.setValue(id);
+  if (typeof cell.setFontColor === "function") cell.setFontColor("#999999");
+}
+
+// 檢查這筆帳能不能寫進工作表1（與新增時相同的檢查），並算出 L–P 的分攤金額。
+function legacyPlan_(record, trip, table) {
+  var memberCols = table.memberCols;
+  var payerName = String(record.payerName || "").trim();
+  if (table.members.indexOf(payerName) === -1) {
+    return { error: "支付者「" + payerName + "」和工作表1 第 1 列的成員名字不一致" };
+  }
+  var splitters = trip.members
+    .filter(function (member) { return record.memberNames.indexOf(member.name) !== -1; })
+    .map(function (member) { return member.name; });
+  if (!splitters.length) return { error: "沒有分攤成員" };
+  for (var k = 0; k < splitters.length; k++) {
+    if (memberCols[splitters[k]] == null) return { error: "分攤成員「" + splitters[k] + "」不在工作表1 第 1 列" };
+  }
+  var currency = record.currency === "JPY" ? "JPY" : "TWD";
+  if (currency === "JPY" && trip.rateMissing) return { error: RATE_MISSING_MESSAGE };
+  var twdCents = toTwdCents(record.amount, currency, trip.rate);
+  var splitterObjs = splitters.map(function (name) { return { name: name }; });
+  var parts = record.splitMode === "custom" && record.customMap
+    ? splitCustomToTwdCents(twdCents, splitterObjs, payerName, record.customMap, currency, trip.rate)
+    : splitEqualWithRemainder(twdCents, splitterObjs, payerName);
+  return { payerName: payerName, splitters: splitters, currency: currency, parts: parts };
+}
+
+// 把一筆帳寫到工作表1 第 row 列。新增與修改共用，算法完全相同。
+// 只寫 A、B、C、D、F（台幣時）、G、H、成員分攤欄、R；F／I／J／K 的公式保持不動。
+function writeLegacyRow_(table, row, record, plan) {
+  var sheet = table.sheet;
+  sheet.getRange(row, 1).setValue(legacyDateValue_(record.spentOn));
+  sheet.getRange(row, 2).setValue(String(record.item || ""));
+  sheet.getRange(row, 3).setValue(String(record.category || ""));
+  if (plan.currency === "JPY") {
+    sheet.getRange(row, 4).setValue(Number(record.amount));
+    // 原本是台幣（F 是數字）改成日幣時，把 F 還原成 =D*匯率 公式。
+    var f = sheet.getRange(row, 6).getValue();
+    if (!(typeof f === "string" && f.charAt(0) === "=")) setCellFormula_(sheet, row, 6, "=D" + row + "*E$2");
+  } else {
+    sheet.getRange(row, 4).setValue("");
+    sheet.getRange(row, 6).setValue(Number(record.amount));
+  }
+  sheet.getRange(row, 7).setValue(record.note ? String(record.note) : "");
+  sheet.getRange(row, 8).setValue(plan.splitters.length);
+  table.members.forEach(function (name) {
+    var i = plan.splitters.indexOf(name);
+    sheet.getRange(row, table.memberCols[name] + 1).setValue(i === -1 ? "" : Math.round(plan.parts[i]) / 100);
+  });
+  sheet.getRange(row, table.payerCol + 1).setValue(plan.payerName);
+}
+
+// 工作表1 第 2 列 L–P 的合計是 =SUM(L3:L93) 這種固定範圍；若新列超過範圍，就把範圍延伸到新列。
+function extendLegacyTotals_(sheet, target) {
+  for (var c = 12; c <= 16; c++) {
+    var cell = sheet.getRange(2, c);
+    var f = cell.getValue();
+    if (typeof f !== "string") continue;
+    var m = f.match(/^=SUM\(([A-Z]+)(\d+):([A-Z]+)(\d+)\)$/i);
+    if (!m || Number(m[4]) >= target) continue;
+    setCellFormula_(sheet, 2, c, "=SUM(" + m[1] + m[2] + ":" + m[3] + target + ")");
+  }
+}
+
+function appendLegacyLinked_(table, record, trip, id, action) {
+  var plan = legacyPlan_(record, trip, table);
+  if (plan.error) return legacySyncFail_(action, plan.error);
+  var sheet = table.sheet;
+  var target = legacyNextRow_(sheet);
+  if (target > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), target - sheet.getMaxRows());
+  writeLegacyRow_(table, target, record, plan);
+  extendLegacyTotals_(sheet, target);
+  if (id) writeLegacyId_(table, target, id);
+  return "";
+}
+
 /**
- * Sync one newly saved expense to 「工作表1」 as a plain-value row.
- * Never throws: returns "" on success or when the sheet is absent, otherwise a warning.
- * Only A, B, C, D (JPY), F (TWD), G, H, the member share columns and R are written.
+ * 新增一筆帳後同步到「工作表1」，並在 Z 欄寫入這筆帳的 id。
+ * 不會丟出錯誤：成功或沒有工作表1 時回傳 ""，否則回傳警告文字。
  */
-function syncExpenseToLegacy_(record, trip) {
+function syncExpenseToLegacy_(record, trip, id) {
   try {
-    var sheet = spreadsheet_().getSheetByName(LEGACY_TAB);
-    if (!sheet) return "";
-    var lastCol = Math.max(sheet.getLastColumn(), 1);
-    var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (cell) {
-      return String(cell || "").trim();
-    });
-    var index = headerIndex_(headers);
-    var payerCol = index["支付者"];
-    if (payerCol == null) return syncSkip_("工作表1 找不到「支付者」欄");
-    var memberCols = {};
-    for (var c = 0; c < payerCol; c++) {
-      if (!headers[c] || LEGACY_LABELS[headers[c]]) continue;
-      if (memberCols[headers[c]] == null) memberCols[headers[c]] = c;
-    }
-    var payerName = String(record.payerName || "").trim();
-    var headerNames = Object.keys(memberCols);
-    if (headerNames.indexOf(payerName) === -1) {
-      return syncSkip_("支付者「" + payerName + "」和工作表1 第 1 列的成員名字不一致");
-    }
-    var splitters = trip.members
-      .filter(function (member) { return record.memberNames.indexOf(member.name) !== -1; })
-      .map(function (member) { return member.name; });
-    if (!splitters.length) return syncSkip_("沒有分攤成員");
-    for (var k = 0; k < splitters.length; k++) {
-      if (memberCols[splitters[k]] == null) return syncSkip_("分攤成員「" + splitters[k] + "」不在工作表1 第 1 列");
-    }
-    var currency = record.currency === "JPY" ? "JPY" : "TWD";
-    if (currency === "JPY" && trip.rateMissing) return syncSkip_(RATE_MISSING_MESSAGE);
-    var twdCents = toTwdCents(record.amount, currency, trip.rate);
-    var splitterObjs = splitters.map(function (name) { return { name: name }; });
-    var parts = record.splitMode === "custom" && record.customMap
-      ? splitCustomToTwdCents(twdCents, splitterObjs, payerName, record.customMap, currency, trip.rate)
-      : splitEqualWithRemainder(twdCents, splitterObjs, payerName);
-    var target = legacyNextRow_(sheet);
-    if (target > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), target - sheet.getMaxRows());
-    sheet.getRange(target, 1).setValue(legacyDateValue_(record.spentOn));
-    sheet.getRange(target, 2).setValue(String(record.item || ""));
-    sheet.getRange(target, 3).setValue(String(record.category || ""));
-    if (currency === "JPY") sheet.getRange(target, 4).setValue(Number(record.amount));
-    else sheet.getRange(target, 6).setValue(Number(record.amount));
-    if (record.note) sheet.getRange(target, 7).setValue(String(record.note));
-    sheet.getRange(target, 8).setValue(splitters.length);
-    splitters.forEach(function (name, i) {
-      sheet.getRange(target, memberCols[name] + 1).setValue(Math.round(parts[i]) / 100);
-    });
-    sheet.getRange(target, payerCol + 1).setValue(payerName);
-    return "";
+    var table = legacyTable_();
+    if (!table) return "";
+    if (table.error) return syncSkip_(table.error);
+    return appendLegacyLinked_(table, record, trip, id, "存進");
   } catch (err) {
     return syncSkip_(err && err.message ? err.message : String(err));
   }
+}
+
+// 找出某筆 App 帳目在工作表1 的列。
+// 1) Z 欄 id 相同 → 就是那一列（重複出現時視為衝突，不動任何列）。
+// 2) 沒有 id 連結時，用「日期＋項目＋金額＋支付者＋分攤」找還沒有 id 的列：
+//    只有剛好一列、而且這組內容在 App資料 裡也只有這一筆時才採用並補上 id；
+//    否則回報找不到或多筆無法判斷，絕不猜。
+function locateLegacyRow_(table, id, trip, before) {
+  var hits = legacyRowsWithId_(table, id);
+  if (hits.length === 1) return { row: hits[0], how: "id" };
+  if (hits.length > 1) return { conflict: "工作表1 有 " + hits.length + " 列都記著這筆帳的 id（第 " + hits.join("、") + " 列），無法判斷要改哪一列" };
+  var mine = before;
+  if (!mine) return { none: true };
+  var key = appMatchKey_(mine, trip);
+  if (!key) return { none: true };
+  // 修改前內容相同的其他 App 帳目若還在，就不能確定是哪一列。
+  var otherApps = readExpenseRows_().filter(function (row) { return row.id !== id && appMatchKey_(row, trip) === key; });
+  var candidates = table.rows.filter(function (entry) {
+    return !entry.id && legacyRowHasData_(entry) && legacyKeysFor_(entry, table, trip).indexOf(key) !== -1;
+  });
+  if (candidates.length === 1 && otherApps.length === 0) return { row: candidates[0].row, how: "match" };
+  if (candidates.length >= 1) {
+    return { conflict: "工作表1 第 " + candidates.map(function (c) { return c.row; }).join("、") + " 列內容相同，無法判斷是哪一列，請先執行 linkSheet1Rows() 檢查" };
+  }
+  return { none: true };
+}
+
+/**
+ * App 修改一筆帳後，更新工作表1 對應的那一列；找不到對應列時，新增一列並連結。
+ * 不會丟出錯誤。
+ */
+function syncEditedExpenseToLegacy_(id, record, trip, before) {
+  try {
+    var table = legacyTable_();
+    if (!table) return "";
+    if (table.error) return legacySyncFail_("修改", table.error);
+    var found = locateLegacyRow_(table, id, trip, before);
+    if (found.conflict) return legacySyncFail_("修改", found.conflict);
+    if (found.none) return appendLegacyLinked_(table, record, trip, id, "修改");
+    var plan = legacyPlan_(record, trip, table);
+    if (plan.error) return legacySyncFail_("修改", plan.error);
+    writeLegacyRow_(table, found.row, record, plan);
+    if (found.how === "match") writeLegacyId_(table, found.row, id);
+    return "";
+  } catch (err) {
+    return legacySyncFail_("修改", err && err.message ? err.message : String(err));
+  }
+}
+
+/**
+ * App 刪除一筆帳後，清除工作表1 對應那一列的資料（保留 F／I／J／K 公式，不刪整列，
+ * 所以其他列的公式與第 2 列合計都不受影響）。沒有對應列時不動工作表1。
+ */
+function syncDeletedExpenseToLegacy_(id, before, trip) {
+  try {
+    var table = legacyTable_();
+    if (!table) return "";
+    if (table.error) return legacySyncFail_("刪除", table.error);
+    var hits = legacyRowsWithId_(table, id);
+    var row = 0;
+    if (hits.length > 1) {
+      return legacySyncFail_("刪除", "工作表1 有 " + hits.length + " 列都記著這筆帳的 id（第 " + hits.join("、") + " 列），為避免刪錯沒有清除");
+    }
+    if (hits.length === 1) row = hits[0];
+    else if (before) {
+      // 還沒連結 id 的舊資料：用刪除前的內容找唯一相符、且尚未連結的列。
+      var key = appMatchKey_(before, trip);
+      var sameKeyApps = key ? readExpenseRows_().filter(function (r) { return appMatchKey_(r, trip) === key; }).length : 0;
+      var candidates = key ? table.rows.filter(function (entry) {
+        return !entry.id && legacyRowHasData_(entry) && legacyKeysFor_(entry, table, trip).indexOf(key) !== -1;
+      }) : [];
+      if (candidates.length === 1 && sameKeyApps === 0) row = candidates[0].row;
+      else if (candidates.length >= 1) {
+        return legacySyncFail_("刪除", "工作表1 第 " + candidates.map(function (c) { return c.row; }).join("、") + " 列內容相同，無法判斷是哪一列，沒有清除");
+      }
+    }
+    if (!row) return "";
+    clearLegacyRow_(table, row);
+    return "";
+  } catch (err) {
+    return legacySyncFail_("刪除", err && err.message ? err.message : String(err));
+  }
+}
+
+function setCellFormula_(sheet, row, col, formula) {
+  var cell = sheet.getRange(row, col);
+  if (typeof cell.setFormula === "function") cell.setFormula(formula);
+  else cell.setValue(formula);
+}
+
+function clearLegacyRow_(table, row) {
+  var sheet = table.sheet;
+  var width = Math.max(sheet.getLastColumn(), LEGACY_ID_COL);
+  var values = sheet.getRange(row, 1, 1, width).getValues()[0];
+  for (var c = 1; c <= width; c++) {
+    if (LEGACY_FORMULA_COLS[c]) continue;
+    var v = values[c - 1];
+    if (v === "" || v == null) continue;
+    if (typeof v === "string" && v.charAt(0) === "=") continue; // 任何公式都保留
+    sheet.getRange(row, c).setValue("");
+  }
+  var f = values[5];
+  if (!(typeof f === "string" && f.charAt(0) === "=")) setCellFormula_(sheet, row, 6, "=D" + row + "*E$2");
+}
+
+function legacyRowHasData_(entry) {
+  if (!entry.item || entry.item === "TOTAL") return false;
+  return true;
+}
+
+function legacyDateIsoForMatch_(value) {
+  if (typeof value === "number" && isFinite(value) && value > 0) {
+    var d = new Date(Math.round((value - 25569) * 86400000));
+    return d.getUTCFullYear() + "-" + pad2_(d.getUTCMonth() + 1) + "-" + pad2_(d.getUTCDate());
+  }
+  return isoFromSheetValue_(value);
+}
+
+function amountKey_(value) {
+  var n = num_(value);
+  if (n == null || !isFinite(n)) return "";
+  return String(Math.round(n * 100));
+}
+
+// App資料 一列的比對鍵：日期｜項目｜幣別｜金額｜支付者｜分攤（含自訂金額）
+function appMatchKey_(row, trip) {
+  var names = trip.members.map(function (m) { return m.name; });
+  var share = parseShareCell_(row.shareText, names);
+  var splitters = trip.members.filter(function (m) { return share.names.indexOf(m.name) !== -1; }).map(function (m) { return m.name; });
+  if (!splitters.length || !row.item) return "";
+  var split;
+  if (share.custom) {
+    split = "C:" + splitters.map(function (n) { return n + ":" + amountKey_(share.amounts[n]); }).join(",");
+  } else {
+    split = "E:" + splitters.join(",");
+  }
+  var date = legacyDateIsoForMatch_(row.spentOn);
+  if (!date) return "";
+  return [date, String(row.item).trim(), row.currency, amountKey_(row.amount), String(row.payerName || "").trim(), split].join("|");
+}
+
+// 工作表1 一列的比對鍵，格式與 appMatchKey_ 相同。
+// 平均分攤：L–P 有金額的成員就是分攤者。
+// 自訂金額：把 L–P 的台幣換回原幣（台幣直接用；日幣除以匯率），四捨五入到小數 2 位。
+function legacyMatchKey_(entry, table, trip, forceCustom) {
+  var row = entry.values;
+  var index = table.index;
+  var jpy = num_(row[index["日幣"]]);
+  var fRaw = row[index["台幣"]];
+  var twd = typeof fRaw === "string" && fRaw.charAt(0) === "=" ? null : num_(fRaw);
+  var currency = jpy ? "JPY" : "TWD";
+  var amount = jpy || twd;
+  if (!amount) return "";
+  var date = legacyDateIsoForMatch_(row[index["日期"]]);
+  if (!date) return "";
+  var shares = [];
+  table.members.forEach(function (name) {
+    var v = row[table.memberCols[name]];
+    var n = num_(v);
+    if (v === "" || v == null || !n) return;
+    shares.push({ name: name, twd: n });
+  });
+  if (!shares.length) return "";
+  var ordered = trip.members.filter(function (m) {
+    return shares.some(function (s) { return s.name === m.name; });
+  }).map(function (m) { return m.name; });
+  var byName = {};
+  shares.forEach(function (s) { byName[s.name] = s.twd; });
+  var split;
+  if (forceCustom) {
+    if (currency === "JPY" && !(trip.rate > 0)) return "";
+    split = "C:" + ordered.map(function (n) {
+      var orig = currency === "JPY" ? byName[n] / trip.rate : byName[n];
+      return n + ":" + String(Math.round(orig * 100));
+    }).join(",");
+  } else {
+    split = "E:" + ordered.join(",");
+  }
+  var payer = String(row[index["支付者"]] == null ? "" : row[index["支付者"]]).trim();
+  return [date, entry.item, currency, amountKey_(amount), payer, split].join("|");
+}
+
+function legacyKeysFor_(entry, table, trip) {
+  var keys = [];
+  var eq = legacyMatchKey_(entry, table, trip, false);
+  var cu = legacyMatchKey_(entry, table, trip, true);
+  if (eq) keys.push(eq);
+  if (cu && cu !== eq) keys.push(cu);
+  return keys;
+}
+
+/**
+ * 一次性連結：把既有的 App資料 與工作表1 各列用 Z 欄 id 連起來。
+ * 在 Apps Script 編輯器執行；不會在部署或開啟 App 時自動執行。
+ *   linkSheet1Rows()      或 linkSheet1Rows(true)  → 只檢查、只回報，不寫入
+ *   linkSheet1Rows(false)                          → 實際寫入 Z 欄 id
+ * 只連結「日期＋項目＋金額＋支付者＋分攤」完全一致、而且兩邊都只有一筆的組合；
+ * 有多筆相同或找不到的，只列出來，不猜。
+ */
+function linkSheet1Rows(dryRun) {
+  return withLock_(function () {
+    var write = dryRun === false;
+    var report = { dryRun: !write, linked: [], alreadyLinked: [], ambiguous: [], unmatchedApp: [], unmatchedSheet: [], conflicts: [], written: 0 };
+    var table = legacyTable_();
+    if (!table) { report.error = "找不到工作表1"; return finishLinkReport_(report); }
+    if (table.error) { report.error = table.error; return finishLinkReport_(report); }
+    var trip = tripFromSettings_();
+    var apps = readExpenseRows_();
+    var appById = {};
+    apps.forEach(function (a) { appById[a.id] = a; });
+
+    var linkedApps = {};
+    var idCount = {};
+    table.rows.forEach(function (entry) {
+      if (entry.id) idCount[entry.id] = (idCount[entry.id] || 0) + 1;
+    });
+    table.rows.forEach(function (entry) {
+      if (!entry.id) return;
+      if (idCount[entry.id] > 1) {
+        report.conflicts.push("工作表1 第 " + entry.row + " 列的 id 重複出現");
+        linkedApps[entry.id] = true;
+        return;
+      }
+      if (!appById[entry.id]) {
+        report.conflicts.push("工作表1 第 " + entry.row + " 列的 id 在 App資料 裡找不到（可能已在 App 刪除）");
+        return;
+      }
+      linkedApps[entry.id] = true;
+      report.alreadyLinked.push("第 " + entry.row + " 列 ↔ " + appById[entry.id].item);
+    });
+
+    var openApps = apps.filter(function (a) { return !linkedApps[a.id]; });
+    var openRows = table.rows.filter(function (entry) { return !entry.id && legacyRowHasData_(entry); });
+
+    // 以 App 的比對鍵分組
+    var groups = {};
+    var order = [];
+    openApps.forEach(function (a) {
+      var key = appMatchKey_(a, trip);
+      if (!key) { report.unmatchedApp.push(appLabel_(a) + "（資料不完整）"); return; }
+      if (!groups[key]) { groups[key] = { apps: [], rows: [] }; order.push(key); }
+      groups[key].apps.push(a);
+    });
+    var rowUsed = {};
+    openRows.forEach(function (entry) {
+      var keys = legacyKeysFor_(entry, table, trip);
+      var matchedKeys = keys.filter(function (k) { return groups[k]; });
+      if (!matchedKeys.length) {
+        report.unmatchedSheet.push("工作表1 第 " + entry.row + " 列「" + entry.item + "」");
+        return;
+      }
+      matchedKeys.forEach(function (k) { groups[k].rows.push(entry); });
+    });
+    order.forEach(function (key) {
+      var g = groups[key];
+      var rows = g.rows.filter(function (entry, i) { return g.rows.indexOf(entry) === i; });
+      // 同一列若同時符合另一組（例如平均分攤與自訂金額兩種解讀），不能確定，列為無法判斷。
+      var shared = rows.some(function (entry) {
+        return order.some(function (other) { return other !== key && groups[other].rows.indexOf(entry) !== -1; });
+      });
+      if (g.apps.length === 1 && rows.length === 1 && !shared) {
+        var a = g.apps[0];
+        report.linked.push("第 " + rows[0].row + " 列 ↔ " + appLabel_(a));
+        rowUsed[rows[0].row] = true;
+        if (write) {
+          writeLegacyId_(table, rows[0].row, a.id);
+          report.written += 1;
+        }
+        return;
+      }
+      if (rows.length === 0) {
+        g.apps.forEach(function (a) { report.unmatchedApp.push(appLabel_(a)); });
+        return;
+      }
+      rows.forEach(function (entry) { rowUsed[entry.row] = true; });
+      report.ambiguous.push(
+        "App " + g.apps.map(appLabel_).join("、") + " ↔ 工作表1 第 " + rows.map(function (e) { return e.row; }).join("、") + " 列（內容相同，無法一對一）"
+      );
+    });
+    // 對到某個多筆組合的列，不算 unmatchedSheet；上面只把完全沒對到的列列入。
+    return finishLinkReport_(report);
+  });
+}
+
+function appLabel_(a) {
+  return "「" + a.item + "」" + (a.spentOn || "") + " " + a.amount + " " + a.currency;
+}
+
+function finishLinkReport_(report) {
+  var lines = [];
+  lines.push(report.dryRun ? "【試跑】只檢查，沒有寫入任何資料" : "【實際執行】已寫入 " + report.written + " 個連結");
+  if (report.error) lines.push("錯誤：" + report.error);
+  lines.push((report.dryRun ? "可連結：" : "已連結：") + report.linked.length + " 筆");
+  report.linked.forEach(function (s) { lines.push("  - " + s); });
+  lines.push("原本已連結：" + report.alreadyLinked.length + " 筆");
+  lines.push("無法判斷（多筆內容相同）：" + report.ambiguous.length + " 筆");
+  report.ambiguous.forEach(function (s) { lines.push("  - " + s); });
+  lines.push("App資料 找不到對應的工作表1 列：" + report.unmatchedApp.length + " 筆");
+  report.unmatchedApp.forEach(function (s) { lines.push("  - " + s); });
+  lines.push("工作表1 找不到對應的 App資料：" + report.unmatchedSheet.length + " 筆");
+  report.unmatchedSheet.forEach(function (s) { lines.push("  - " + s); });
+  lines.push("id 衝突：" + report.conflicts.length + " 筆");
+  report.conflicts.forEach(function (s) { lines.push("  - " + s); });
+  report.text = lines.join("\n");
+  try { Logger.log(report.text); } catch (e) {}
+  return report;
 }
 
 function syncSkip_(reason) {
@@ -497,6 +920,7 @@ function saveExpenseRecord_(input) {
     if (!rowNumber) throw new Error("找不到這筆帳");
     var sheet = ensureSheet_(TAB_EXPENSES, EXPENSE_HEADERS);
     var existing = sheet.getRange(rowNumber, 1, 1, EXPENSE_HEADERS.length).getValues()[0];
+    var before = expenseRowById_(String(input.id));
     sheet.getRange(rowNumber, 1, 1, EXPENSE_HEADERS.length).setValues([[
       existing[0],
       clean.spentOn,
@@ -513,10 +937,11 @@ function saveExpenseRecord_(input) {
       existing[12],
       new Date().toISOString(),
     ]]);
-    return "";
+    return syncEditedExpenseToLegacy_(String(input.id), clean, trip, before);
   }
+  var newId = Utilities.getUuid();
   appendExpense_({
-    id: Utilities.getUuid(),
+    id: newId,
     spentOn: clean.spentOn,
     item: clean.item,
     category: clean.category,
@@ -531,7 +956,7 @@ function saveExpenseRecord_(input) {
     source: "手動",
     sourceRow: "",
   });
-  return syncExpenseToLegacy_(clean, trip);
+  return syncExpenseToLegacy_(clean, trip, newId);
 }
 
 function validateExpense_(input, trip) {
@@ -697,7 +1122,16 @@ function validateCustomSplit_(input, ordered, amount, currency) {
 function deleteExpenseById_(id) {
   var rowNumber = findExpenseRow_(String(id || ""));
   if (!rowNumber) throw new Error("找不到這筆帳");
+  var before = expenseRowById_(String(id || ""));
+  var trip = tripFromSettings_();
   ensureSheet_(TAB_EXPENSES, EXPENSE_HEADERS).deleteRow(rowNumber);
+  return syncDeletedExpenseToLegacy_(String(id || ""), before, trip);
+}
+
+function expenseRowById_(id) {
+  var rows = readExpenseRows_();
+  for (var i = 0; i < rows.length; i++) if (rows[i].id === id) return rows[i];
+  return null;
 }
 
 function findExpenseRow_(id) {
