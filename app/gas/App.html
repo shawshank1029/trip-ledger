@@ -1,6 +1,6 @@
 <script>
 // 版號只在這裡定義一次；上線新版本時更新這裡。
-var APP_VERSION = "Beta v0.14";
+var APP_VERSION = "Beta v0.15";
 var state = null;
 var tab = "entry";
 var mode = "receipt";
@@ -581,29 +581,95 @@ function bindCustomAmountInputs() {
   });
 }
 
-// Fill blank amounts with the remaining amount split equally (leftover minor units to the first blank).
-// When nothing is blank, the last person's amount becomes whatever makes the total match.
+// 剩餘平均補齊：差額 = 總額 − 所有已填金額，空白視為 0。
+// 差額平均加到（超過總額時平均扣回）每一位勾選分攤的人，包含空白的人。
+// 扣到低於 0 的人固定為 0，剩下的差額再由其他分攤者平均分攤。
+// 日幣只用整數；台幣沿用 App 既有的最小單位（到小數第 2 位）。
+// 除不盡的零頭全部給付款人；付款人未分攤時，給名單中第一位分攤者。
+// splitters: [{ name, value }]，依成員順序；value 為 null 表示空白。
+// 回傳每人的新金額；不需要處理時回傳 null。
+function calcCustomRest(total, splitters, payerName, currency) {
+  if (typeof total !== "number" || !isFinite(total) || total <= 0) return null;
+  if (!splitters || !splitters.length) return null;
+  var factor = currency === "TWD" ? 100 : 1;
+  var totalMinor = minorOf(total);
+  if (currency !== "TWD" && Math.abs(total - Math.round(total)) > 1e-8) return null;
+  var target = currency === "TWD" ? totalMinor : Math.round(total);
+  var enteredMinor = 0;
+  var invalid = false;
+  var parts = splitters.map(function (person) {
+    if (person.value == null) return 0;
+    var value = person.value;
+    if (typeof value !== "number" || !isFinite(value) || value < 0) { invalid = true; return 0; }
+    enteredMinor += minorOf(value);
+    return currency === "TWD" ? minorOf(value) : Math.round(value);
+  });
+  if (invalid) return null;
+  if (totalMinor === enteredMinor) return null;
+
+  var current = parts.reduce(function (sum, part) { return sum + part; }, 0);
+  var diff = target - current;
+  var payerIndex = -1;
+  splitters.forEach(function (person, i) { if (person.name === payerName) payerIndex = i; });
+
+  function apply(amount, active, add) {
+    var count = active.length;
+    var base = Math.floor(amount / count);
+    var extra = amount - base * count;
+    var receiver = active.indexOf(payerIndex) !== -1 ? payerIndex : active[0];
+    active.forEach(function (i) {
+      var change = base + (i === receiver ? extra : 0);
+      parts[i] += add ? change : -change;
+    });
+  }
+
+  var active = parts.map(function (_, i) { return i; });
+  if (diff > 0) {
+    apply(diff, active, true);
+  } else if (diff < 0) {
+    var remaining = -diff;
+    var first = true;
+    while (remaining > 0) {
+      // 第一次平均扣回所有分攤者（包含空白者），之後只由仍有金額的人承擔。
+      if (!first) active = parts.map(function (_, i) { return i; }).filter(function (i) { return parts[i] > 0; });
+      first = false;
+      if (!active.length) break;
+      apply(remaining, active, false);
+      remaining = 0;
+      parts.forEach(function (part, i) {
+        if (part < 0) {
+          remaining -= part;
+          parts[i] = 0;
+        }
+      });
+    }
+  }
+  return parts.map(function (part) { return part / factor; });
+}
+
+// 按下「剩餘平均補齊」：把總額與已填金額的差額平均分給所有勾選的分攤者，空白視為 0。
 function fillRestCustom() {
   var totalParsed = parseAmountInput(document.getElementById("amount").value);
   if (!(totalParsed.ok && totalParsed.value > 0)) return;
   var inputs = customAmountInputs();
   if (!inputs.length) return;
-  var blank = inputs.filter(function (input) { return String(input.value).trim() === ""; });
-  var targets = blank.length ? blank : [inputs[inputs.length - 1]];
-  var fixedMinor = 0;
-  inputs.forEach(function (input) {
-    if (targets.indexOf(input) !== -1) return;
+  var order = state.members.map(function (member) { return member.name; });
+  var ordered = order.map(function (name) {
+    return inputs.filter(function (input) { return input.getAttribute("data-share-amount") === name; })[0];
+  }).filter(function (input) { return Boolean(input); });
+  inputs.forEach(function (input) { if (ordered.indexOf(input) === -1) ordered.push(input); });
+  var invalid = false;
+  var splitters = ordered.map(function (input) {
     var parsed = parseAmountInput(input.value);
-    if (parsed.ok && parsed.value > 0) fixedMinor += minorOf(parsed.value);
+    if (!parsed.empty && !parsed.ok) invalid = true;
+    return { name: input.getAttribute("data-share-amount"), value: parsed.ok ? parsed.value : null };
   });
-  var rest = minorOf(totalParsed.value) - fixedMinor;
-  if (rest <= 0) return;
-  var base = Math.floor(rest / targets.length);
-  var extra = rest - base * targets.length;
-  targets.forEach(function (input, i) {
-    var minor = base + (i < extra ? 1 : 0);
-    input.value = String(minor / 100);
-  });
+  if (invalid) { updateCustomSplit(); return; }
+  var payer = selectedPeople(document.getElementById("payer"))[0] || "";
+  var currency = document.getElementById("currency").value === "TWD" ? "TWD" : "JPY";
+  var result = calcCustomRest(totalParsed.value, splitters, payer, currency);
+  if (!result) return;
+  ordered.forEach(function (input, i) { input.value = String(result[i]); });
   updateCustomSplit();
 }
 

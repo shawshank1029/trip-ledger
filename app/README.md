@@ -2,7 +2,7 @@
 
 這裡是旅帳記帳網頁 App 的 Google Apps Script 程式碼。repo 根目錄的其他檔案是「我的旅帳」列表網站（GitHub Pages），只負責把每一趟的 Apps Script 網頁嵌進頁面；真正記帳、結算的程式在這個 `app/` 資料夾。
 
-目前版本：**Beta v0.14**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.14」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
+目前版本：**Beta v0.15**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.15」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 ## 檔案
 
@@ -34,6 +34,7 @@
 cd app
 node tests/ledger.test.js
 node tests/custom_split.test.js
+node tests/fill_rest.test.js
 ```
 
 ## 上線方式
