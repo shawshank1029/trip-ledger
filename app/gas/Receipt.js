@@ -18,6 +18,24 @@ var RECEIPT_PROMPT = [
   '{"merchant":"","date":null,"dateText":"","currency":"JPY","total":0,"items":[{"name":"","nameZh":"","price":0,"kind":"item","taxRate":null}]}',
 ].join("\n");
 
+/**
+ * v0.19：依旅程的當地幣別產生提示詞。JPY 旅程沿用原本的提示詞，內容完全相同。
+ */
+function receiptPromptFor_(trip) {
+  var code = (trip && trip.currency) || "JPY";
+  if (code === "JPY") return RECEIPT_PROMPT;
+  var info = localCurrencyInfo(code);
+  var decimals = info.decimals === 0 ? "這個幣別的金額是整數，沒有小數。" : "這個幣別的金額可以有小數，最多到小數第 2 位。";
+  return RECEIPT_PROMPT.split("\n").map(function (line) {
+    if (line.indexOf("price 與 total 是數字。") === 0) {
+      return "price 與 total 是數字。這趟旅程的當地幣別是" + info.name + "（" + code + "）。" + decimals +
+        "currency 填 " + code + "、TWD 或 OTHER：收據是" + info.name + "時填 " + code + "，新台幣是 TWD。";
+    }
+    if (line.indexOf('{"merchant"') === 0) return line.replace('"currency":"JPY"', '"currency":"' + code + '"');
+    return line;
+  }).join("\n");
+}
+
 function extractReceiptImage_(payload) {
   if (payload && payload.sample) return finishExtraction_(getSampleExtraction(), "sample");
   var base64 = String((payload && payload.base64) || "");
@@ -25,7 +43,8 @@ function extractReceiptImage_(payload) {
   if (!base64) throw new Error("請先選擇收據照片");
   if (base64.length > 4000000) throw new Error("照片還是太大。請裁近一點，或改拍收據的明細那一段。");
   var provider = String(PropertiesService.getScriptProperties().getProperty("RECEIPT_PROVIDER") || "gemini").toLowerCase();
-  var text = provider === "openai" ? openAiVision_(base64, mime) : geminiVision_(base64, mime);
+  var prompt = receiptPromptFor_(tripFromSettings_());
+  var text = provider === "openai" ? openAiVision_(base64, mime, prompt) : geminiVision_(base64, mime, prompt);
   var extraction = parseVisionPayload(text);
   return finishExtraction_(extraction, provider);
 }
@@ -33,7 +52,9 @@ function extractReceiptImage_(payload) {
 function finishExtraction_(extraction, source) {
   var trip = tripFromSettings_();
   applyReceiptDate_(extraction, trip);
-  if (!extraction.currency) extraction.currency = "JPY";
+  var local = trip.currency || "JPY";
+  // 不是台幣的收據都當作當地幣別（模型可能仍回答 JPY）。
+  if (extraction.currency !== "TWD") extraction.currency = local;
   var distributed = distributeReceipt({
     currency: extraction.currency,
     total: extraction.total,
@@ -54,7 +75,7 @@ function applyReceiptDate_(extraction, trip) {
   if (inferred.ok) extraction.date = inferred.iso;
 }
 
-function geminiVision_(base64, mime) {
+function geminiVision_(base64, mime, prompt) {
   var props = PropertiesService.getScriptProperties();
   var key = String(props.getProperty("GEMINI_API_KEY") || "").trim();
   if (!key) {
@@ -70,7 +91,7 @@ function geminiVision_(base64, mime) {
     payload: JSON.stringify({
       contents: [{
         parts: [
-          { text: RECEIPT_PROMPT },
+          { text: prompt || RECEIPT_PROMPT },
           { inlineData: { mimeType: mime || "image/jpeg", data: base64 } },
         ],
       }],
@@ -94,7 +115,7 @@ function geminiVision_(base64, mime) {
   return text;
 }
 
-function openAiVision_(base64, mime) {
+function openAiVision_(base64, mime, prompt) {
   var props = PropertiesService.getScriptProperties();
   var key = String(props.getProperty("OPENAI_API_KEY") || "").trim();
   if (!key) throw new Error("RECEIPT_PROVIDER 是 openai，但尚未設定 OPENAI_API_KEY。");
@@ -110,7 +131,7 @@ function openAiVision_(base64, mime) {
       temperature: 0,
       response_format: { type: "json_object" },
       messages: [
-        { role: "system", content: RECEIPT_PROMPT },
+        { role: "system", content: prompt || RECEIPT_PROMPT },
         {
           role: "user",
           content: [

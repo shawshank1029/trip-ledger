@@ -2,7 +2,7 @@
 
 這裡是旅帳記帳網頁 App 的 Google Apps Script 程式碼。repo 根目錄的其他檔案是「我的旅帳」列表網站（GitHub Pages），只負責把每一趟的 Apps Script 網頁嵌進頁面；真正記帳、結算的程式在這個 `app/` 資料夾。
 
-目前版本：**Beta v0.18**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.18」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
+目前版本：**Beta v0.19**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.19」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 ## 檔案
 
@@ -39,6 +39,7 @@ node tests/fill_rest.test.js
 node tests/sync_edit_delete.test.js
 node tests/receipt_groups.test.js
 node tests/rates_feedback.test.js
+node tests/currency.test.js
 ```
 
 ## 上線方式
@@ -96,3 +97,12 @@ node tests/rates_feedback.test.js
 4. 再執行一次 `linkSheet1Rows()`，確認「原本已連結」的數量正確。
 
 這個函式不會在部署或開啟 App 時自動執行。只連結兩邊都只有一筆、內容完全一致的資料；重複或找不到的只列出，不會猜。
+
+## 當地幣別（v0.19 起）
+
+- 在設定頁的「當地幣別」選擇這趟旅程的外幣，請在出發前、還沒有外幣帳目時選好。可選：日圓（JPY）、美元（USD）、歐元（EUR）、韓元（KRW）、泰銖（THB）、港幣（HKD）、人民幣（CNY）、英鎊（GBP）、澳幣（AUD）、加幣（CAD）、紐幣（NZD）、新加坡幣（SGD）、瑞士法郎（CHF）、菲律賓披索（PHP）、印尼盾（IDR）、越南盾（VND）、馬來西亞幣（MYR）。
+- 選擇存在「設定」頁的 `當地幣別`。沒有這一列時當作日圓。有任何外幣帳目後就不能再更改。
+- 新旅程如果有「工作表1」，可以把 D1 標題改成當地幣別名稱（例如「韓元」）；程式一律讀寫 D 欄。既有旅程保留「日幣」即可。
+- 日圓、韓元、越南盾、印尼盾的金額是整數；其他外幣可以到小數第 2 位。
+- 每日匯率會抓當地幣別的台銀現鈔賣出。非日圓旅程第一次抓匯率時，「匯率紀錄」會加上第 5 欄「幣別」；舊資料沒有這一欄，視為日圓。
+- 設定頁的「匯率」仍是抓不到每日匯率時的備用匯率。新旅程請填當地幣別的匯率，不要沿用日圓的 0.21。

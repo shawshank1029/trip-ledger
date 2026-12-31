@@ -1,5 +1,5 @@
 // v0.18：伺服器端版號（意見回饋會記錄）。要和 App.html 的 APP_VERSION 一致。
-var APP_VERSION = "Beta v0.18";
+var APP_VERSION = "Beta v0.19";
 
 /** Web app entry points. The browser calls these with google.script.run. */
 
@@ -37,6 +37,7 @@ function previewCommand(text) {
     var interpreted = interpretCommand(text, trip.members, trip);
     if (!interpreted.ok) return { ok: false, error: interpreted.error };
     var value = interpreted.value;
+    if (value.currency !== "TWD") value.currency = trip.currency || "JPY";
     var names = trip.members
       .filter(function (member) { return value.memberIds.indexOf(member.id) !== -1; })
       .map(function (member) { return member.name; });
@@ -53,7 +54,7 @@ function previewCommand(text) {
       payerName: value.payerName,
       names: names,
       note: value.note,
-      amountText: value.currency === "JPY" ? "¥" + formatPlain_(value.amount) : formatTwdFromCents(Math.round(value.amount * 100)),
+      amountText: value.currency !== "TWD" ? (trip.currencySymbol || "¥") + formatPlain_(value.amount) : formatTwdFromCents(Math.round(value.amount * 100)),
       twdText: formatTwdFromCents(twdCents),
       eachText: formatTwdFromCents(each),
     };
@@ -67,6 +68,7 @@ function addCommand(text) {
     var interpreted = interpretCommand(text, trip.members, trip);
     if (!interpreted.ok) throw new Error(interpreted.error);
     var value = interpreted.value;
+    if (value.currency !== "TWD") value.currency = trip.currency || "JPY";
     var names = trip.members
       .filter(function (member) { return value.memberIds.indexOf(member.id) !== -1; })
       .map(function (member) { return member.name; });
