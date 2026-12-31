@@ -1,6 +1,6 @@
 <script>
 // 版號只在這裡定義一次；上線新版本時更新這裡。
-var APP_VERSION = "Beta v0.19";
+var APP_VERSION = "Beta v0.20";
 var state = null;
 var tab = "entry";
 var mode = "receipt";
@@ -390,12 +390,14 @@ function render() {
   title.textContent = state.trip.name;
   range.textContent = state.trip.startDate.replace(/-/g, "/") + "–" + state.trip.endDate.slice(5).replace("-", "/");
   meta.innerHTML =
-    '<span class="chip">1 ' + esc(((state && state.trip && state.trip.currencyName) || "日圓")) + ' = NT$' + esc(state.trip.rateText) + "</span>" +
+    (isNonJpyTrip()
+      ? '<span class="chip" id="header-rate">1 ' + esc(localName()) + ' = NT$' + esc(headerRateText((state.rates && state.rates.today) || todayLocalIso(), state.trip.rateText)) + "</span>"
+      : '<span class="chip">1 ' + esc(((state && state.trip && state.trip.currencyName) || "日圓")) + ' = NT$' + esc(state.trip.rateText) + "</span>") +
     '<span class="chip">' + state.members.length + " 人</span>" +
     '<span class="chip">' + esc(state.summary.totalText) + "</span>";
   banner.innerHTML =
     (state.trip.rateMissing ? '<div class="banner warn">請在設定頁填匯率</div>' : "") +
-    (notice ? '<div class="banner ' + (notice.indexOf("沒有同步到工作表1") !== -1 ? "warn" : "ok") + '">' + esc(notice) + "</div>" : "") +
+    (notice ? '<div class="banner ' + (notice.indexOf("沒有同步到工作表1") !== -1 || (isNonJpyTrip() && notice.indexOf("抓不到") !== -1) ? "warn" : "ok") + '">' + esc(notice) + "</div>" : "") +
     (errorText ? '<div class="banner bad">' + esc(errorText) + "</div>" : "");
   main.innerHTML = tab === "entry" ? entryHtml() : tab === "ledger" ? ledgerHtml() : tab === "settle" ? settleHtml() : settingsHtml();
   document.querySelectorAll("#nav button").forEach(function (button) {
@@ -434,11 +436,11 @@ function commandHtml() {
       (preview.inRange ? "" : '<p class="muted">這個日期不在行程期間，仍可儲存。</p>') + "</div>"
     : preview && preview.error ? '<div class="banner bad">' + esc(preview.error) + "</div>" : "";
   return (
-    '<textarea id="command" placeholder="記帳 12/26 晚餐 ¥3000 全員 小明付">' + esc(commandDraft) + "</textarea>" +
+    '<textarea id="command" placeholder="' + esc(commandExampleText()) + '">' + esc(commandDraft) + "</textarea>" +
     '<div class="examples">' +
-    example("記帳 12/26 晚餐 ¥3000 全員 小明付") +
+    example(commandExampleText()) +
     example("記帳 12/28 午餐 NT$900 全員不含大雄 小靜付 備註:拉麵") +
-    "</div><details><summary>指令怎麼寫</summary><p>記帳 月/日 類型 金額 分攤 誰付。金額可用 ¥3000、3000日幣、NT$900、NT900、900台幣。分攤可用 全員、全員不含某人，或用頓號、逗號隔開人名。備註寫在最後。</p></details>" +
+    "</div><details><summary>指令怎麼寫</summary><p>記帳 月/日 類型 金額 分攤 誰付。" + esc(commandAmountHelp()) + "分攤可用 全員、全員不含某人，或用頓號、逗號隔開人名。備註寫在最後。</p></details>" +
     box +
     '<button class="primary" id="save-command" type="button"' + (busy ? " disabled" : "") + ">記上一筆</button>"
   );
@@ -1055,7 +1057,8 @@ function settingsHtml() {
   return '<label>行程名稱</label><input id="set-name" value="' + esc(state.trip.name) + '">' +
     '<div class="row"><div><label>開始</label><input id="set-start" type="date" value="' + esc(state.trip.startDate) + '"></div><div><label>結束</label><input id="set-end" type="date" value="' + esc(state.trip.endDate) + '"></div></div>' +
     '<label>當地幣別</label>' + currencySelectHtml() +
-    '<label>1 ' + esc(((state && state.trip && state.trip.currencyName) || "日圓")) + ' = 多少台幣</label><input id="set-rate" inputmode="decimal" value="' + esc(state.trip.rateText) + '">' +
+    '<label id="set-rate-label">1 ' + esc(((state && state.trip && state.trip.currencyName) || "日圓")) + ' = 多少台幣</label><input id="set-rate" inputmode="decimal" value="' + esc(state.trip.rateText) + '">' +
+    '<p class="muted hidden" id="currency-change-rate-note"></p>' +
     "<label>成員</label>" + members +
     '<div class="row"><input id="new-member" placeholder="新成員"><button class="ghost" id="add-member" type="button">加入</button></div>' +
     '<button class="primary" id="save-settings" type="button">儲存設定</button>' +
@@ -1329,12 +1332,29 @@ function bind() {
       name: document.getElementById("set-name").value,
       startDate: document.getElementById("set-start").value,
       endDate: document.getElementById("set-end").value,
-      rate: Number(document.getElementById("set-rate").value),
+      rate: currencyChangeBlankRate() ? "" : Number(document.getElementById("set-rate").value),
       currency: document.getElementById("set-currency") ? document.getElementById("set-currency").value : undefined,
       members: Array.prototype.map.call(document.querySelectorAll(".member"), function (input) {
         return { from: input.getAttribute("data-from") || "", name: input.value };
       }),
     }]);
+  };
+  var setCurrencySelect = document.getElementById("set-currency");
+  if (setCurrencySelect) setCurrencySelect.onchange = function () {
+    var note = document.getElementById("currency-change-rate-note");
+    var label = document.getElementById("set-rate-label");
+    var code = setCurrencySelect.value;
+    var info = currencyInfoOf(code);
+    var name = info ? info.name : code;
+    if (label) label.textContent = "1 " + (code === localCode() ? localName() : name) + " = 多少台幣";
+    if (!note) return;
+    if (code === localCode()) {
+      note.textContent = "";
+      note.classList.add("hidden");
+    } else {
+      note.textContent = "儲存時會抓取" + name + "的台銀現鈔賣出匯率，並更新這裡的備用匯率。如果抓不到，會提示你手動填寫。";
+      note.classList.remove("hidden");
+    }
   };
   var copy = document.getElementById("copy");
   if (copy) copy.onclick = copyLink;
@@ -1434,6 +1454,18 @@ function rateLineText(date, currency, expense) {
     if (date === expense.spentOn && currency === expense.currency && sameAmount) return "使用設定匯率 " + manualRateText();
   }
   var hit = rateLookupClient(date);
+  if (isNonJpyTrip()) {
+    var prefix = "1 " + localName() + " = NT$";
+    if (expense && expense.ownRate && expense.rate > 0) {
+      var amountNow = document.getElementById("amount");
+      var unchanged = amountNow && Math.round(Number(amountNow.value) * 100) === Math.round(Number(expense.amount) * 100);
+      if (date === expense.spentOn && currency === expense.currency && unchanged) {
+        return prefix + expense.rateText + "（這筆帳記錄的匯率）";
+      }
+    }
+    if (hit) return prefix + hit.rateText + "（台銀現鈔賣出，" + hit.date + "）";
+    return prefix + manualRateText() + "（設定匯率）";
+  }
   if (hit) return "今日匯率：台銀現鈔賣出 " + hit.rateText + "（" + hit.date + "）";
   return "使用設定匯率 " + manualRateText();
 }
@@ -1449,6 +1481,12 @@ function updateRateLines() {
   if (rline) {
     var rc = document.getElementById("r-currency");
     rline.textContent = rateLineText(document.getElementById("r-date").value, rc && rc.value === "TWD" ? "TWD" : ((state && state.trip && state.trip.currency) || "JPY"), null);
+  }
+  var header = document.getElementById("header-rate");
+  if (header && isNonJpyTrip()) {
+    var dateEl = line ? document.getElementById("spentOn") : (rline ? document.getElementById("r-date") : null);
+    var selected = dateEl && /^\d{4}-\d{2}-\d{2}$/.test(dateEl.value || "") ? dateEl.value : ((state.rates && state.rates.today) || todayLocalIso());
+    header.textContent = "1 " + localName() + " = NT$" + headerRateText(selected, state.trip.rateText);
   }
 }
 
@@ -1539,5 +1577,34 @@ function currencySelectHtml() {
     '<p class="muted" id="currency-lock-note">' + (locked
       ? "已經有" + esc(((state && state.trip && state.trip.currencyShort) || "日幣")) + "帳目，所以不能再更改當地幣別。當地幣別請在出發前、還沒有外幣帳目時選好。"
       : "請在出發前選好。記下第一筆外幣帳之後就不能再更改。") + "</p>";
+}
+// ---- v0.20：非日圓旅程的匯率顯示與指令說明 ----
+function isNonJpyTrip() {
+  return Boolean(state && state.trip && state.trip.currency && state.trip.currency !== "JPY");
+}
+function headerRateText(date, fallback) {
+  var hit = rateLookupClient(date);
+  if (hit) return hit.rateText;
+  return state.trip.rateMissing ? "未設定" : fallback;
+}
+function commandExampleParts() {
+  var name = String(state.trip.currencyShort || localName());
+  var symbol = String(state.trip.currencySymbol || "");
+  var amount = Number(state.trip.currencyDecimals) === 0 ? "12000" : "12.34";
+  return { first: symbol + amount, second: amount + name };
+}
+function commandExampleText() {
+  if (!isNonJpyTrip()) return "記帳 12/26 晚餐 ¥3000 全員 小明付";
+  return "記帳 12/26 晚餐 " + commandExampleParts().first + " 全員 小明付";
+}
+function commandAmountHelp() {
+  if (!isNonJpyTrip()) return "金額可用 ¥3000、3000日幣、NT$900、NT900、900台幣。";
+  var parts = commandExampleParts();
+  return "金額可用 " + parts.first + "、" + parts.second + "、NT$900、NT900、900台幣。原本用 ¥ 或「日幣」的寫法也會當作" + localShort() + "。";
+}
+function currencyChangeBlankRate() {
+  var select = document.getElementById("set-currency");
+  var input = document.getElementById("set-rate");
+  return Boolean(select && input && select.value !== localCode() && String(input.value).trim() === "");
 }
 </script>

@@ -1,5 +1,5 @@
 // v0.18：伺服器端版號（意見回饋會記錄）。要和 App.html 的 APP_VERSION 一致。
-var APP_VERSION = "Beta v0.19";
+var APP_VERSION = "Beta v0.20";
 
 /** Web app entry points. The browser calls these with google.script.run. */
 
@@ -230,7 +230,9 @@ function confirmReceipt(payload) {
 function saveSettings(input) {
   return withLock_(function () {
     ensureSetup_();
-    saveSettings_(input || {});
+    var saved = saveSettings_(input || {});
+    if (saved && saved.warning) return pack_("已儲存設定", saved.warning);
+    if (saved && saved.notice) return pack_(saved.notice);
     return pack_("已儲存設定");
   });
 }

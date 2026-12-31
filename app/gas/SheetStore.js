@@ -108,7 +108,9 @@ function seedDefaults_() {
   var current = settingsMap_();
   // Name, dates and rate come from the 設定 tab only; no trip-specific defaults.
   // A rate found on 工作表1 E2 may be copied once; otherwise it stays empty and the app asks for it.
-  if (current["匯率"] === undefined || current["匯率"] === "") {
+  if (current["備用匯率待填"] === "是") {
+    // v0.20：換幣別後抓不到匯率，不從工作表1 補回舊幣別的匯率。
+  } else if (current["匯率"] === undefined || current["匯率"] === "") {
     var legacyRate = readLegacyRate_();
     if (legacyRate) writeSetting_("匯率", legacyRate);
   }
@@ -1279,8 +1281,23 @@ function saveSettings_(input) {
     throw new Error("日期格式要是 YYYY-MM-DD");
   }
   if (startDate > endDate) throw new Error("結束日要在開始日之後");
+  // v0.20：在寫入任何資料前先確認幣別變更是否允許。
+  var beforeTrip = tripFromSettings_();
+  var changeCurrency = "";
+  if (input.currency != null && String(input.currency).trim() !== "") {
+    var requestedCurrency = String(input.currency).trim().toUpperCase();
+    if (!localCurrencyInfo(requestedCurrency)) throw new Error("不支援的當地幣別：" + requestedCurrency);
+    if (requestedCurrency !== beforeTrip.currency) {
+      if (hasForeignExpense_()) throw new Error("已經有外幣帳目，不能再更改當地幣別");
+      changeCurrency = requestedCurrency;
+    }
+  }
   var rate = Number(input.rate);
-  if (!isFinite(rate) || rate <= 0 || rate >= 100) throw new Error("匯率要是大於 0 的數字，例如 0.210");
+  var blankRate = input.rate == null || String(input.rate).trim() === "";
+  if (!(changeCurrency && blankRate) && (!isFinite(rate) || rate <= 0 || rate >= 100)) {
+    var rateForError = changeCurrency || beforeTrip.currency;
+    throw new Error("匯率要是大於 0 的數字，例如 " + (rateForError === "JPY" ? "0.210" : "1.000"));
+  }
   var incoming = input.members || [];
   var renamed = [];
   var seen = {};
@@ -1324,17 +1341,60 @@ function saveSettings_(input) {
   writeSetting_("名稱", name);
   writeSetting_("開始", startDate);
   writeSetting_("結束", endDate);
-  writeSetting_("匯率", rate);
+  if (!changeCurrency) writeSetting_("匯率", rate);
   writeSetting_("成員", renamed.map(function (member) { return member.name; }).join("、"));
-  if (input.currency != null && String(input.currency).trim() !== "") {
-    var wanted = String(input.currency).trim().toUpperCase();
-    if (!localCurrencyInfo(wanted)) throw new Error("不支援的當地幣別：" + wanted);
-    var currentCurrency = tripFromSettings_().currency;
-    if (wanted !== currentCurrency) {
-      if (hasForeignExpense_()) throw new Error("已經有外幣帳目，不能再更改當地幣別");
-      writeSetting_("當地幣別", wanted);
+  if (!changeCurrency) {
+    if (settingsMap_()["備用匯率待填"] === "是") {
+      writeSetting_("匯率", rate);
+      writeSetting_("備用匯率待填", "");
+      syncLegacyFallbackRate_(rate);
+    }
+    return { warning: "", notice: "" };
+  }
+  writeSetting_("當地幣別", changeCurrency);
+  var info = localCurrencyInfo(changeCurrency);
+  var newRate = null;
+  var warning = "";
+  var notice = "";
+  try {
+    var got = fetchDailyRate();
+    newRate = got.rate;
+    notice = "當地幣別已改為" + info.name + "，備用匯率已更新為 1 " + info.name + " = NT$" + formatRate(newRate);
+  } catch (err) {
+    var history = readRateHistory_().filter(function (h) { return h.currency === changeCurrency; });
+    var previous = lookupRateInHistory_(history, todayTaipei_());
+    var manualChanged = !blankRate && rate > 0 && rate !== Number(beforeTrip.rate) &&
+      !(beforeTrip.rate > 0 && rate === Number(formatRate(beforeTrip.rate)));
+    if (manualChanged) {
+      newRate = rate;
+      warning = "現在抓不到" + info.name + "的匯率。備用匯率改用你填寫的 " + formatRate(rate) + "，請確認這是 1 " + info.name + " = 多少台幣。";
+    } else if (previous) {
+      newRate = previous.rate;
+      warning = "現在抓不到" + info.name + "的匯率。備用匯率改用 " + previous.date + " 記錄的" + info.name + "匯率 " + formatRate(newRate) + "，請確認是否正確。";
+    } else {
+      warning = "當地幣別已改為" + info.name + "，但抓不到" + info.name + "的匯率。舊幣別的匯率已清除，請在上方填寫 1 " + info.name + " = 多少台幣後儲存，或按「立即更新匯率」。";
     }
   }
+  writeSetting_("匯率", newRate == null ? "" : newRate);
+  if (newRate == null) writeSetting_("備用匯率待填", "是");
+  else if (settingsMap_()["備用匯率待填"] === "是") writeSetting_("備用匯率待填", "");
+  syncLegacyFallbackRate_(newRate == null ? "" : newRate);
+  return { warning: warning, notice: notice };
+}
+
+/** v0.20：換幣別只會發生在還沒有外幣帳時，同步工作表1 的共用備用匯率。 */
+function syncLegacyFallbackRate_(value) {
+  var sheet = legacySheet_();
+  if (!sheet) return;
+  var headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0].map(function (cell) {
+    return String(cell || "").trim();
+  });
+  var rateCol = headerIndex_(headers)["匯率"];
+  if (rateCol == null) return;
+  var cell = sheet.getRange(2, rateCol + 1);
+  var old = cell.getValue();
+  if (typeof old === "string" && old.charAt(0) === "=") return;
+  cell.setValue(value);
 }
 
 function buildCsv_() {
@@ -1670,6 +1730,11 @@ function updateDailyRate() {
     try {
       var got = fetchDailyRate();
       notice = "已更新匯率：台銀現鈔賣出 " + formatRate(got.rate) + "（" + got.date + "）";
+      if (settingsMap_()["備用匯率待填"] === "是") {
+        writeSetting_("匯率", got.rate);
+        writeSetting_("備用匯率待填", "");
+        syncLegacyFallbackRate_(got.rate);
+      }
     } catch (err) {
       warning = "匯率更新失敗，暫時沿用原本的匯率：" + (err && err.message ? err.message : String(err));
     }
