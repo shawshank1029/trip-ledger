@@ -11,14 +11,26 @@
  */
 // 綁定在試算表上的專案會直接用 getActiveSpreadsheet()；只有獨立專案才需要在這裡填試算表 ID。
 var SPREADSHEET_ID = "";
+// v0.18：意見回饋集中存放的試算表 ID。公開版本留空（回饋表單會顯示「回饋功能尚未設定」），線上版另外填入。
+var FEEDBACK_SPREADSHEET_ID = "";
 var TAB_SETTINGS = "設定";
 var TAB_EXPENSES = "App資料";
 var TAB_RECEIPTS = "收據明細";
+var TAB_RATES = "匯率紀錄";
+var TAB_FEEDBACK = "回饋";
 var LEGACY_TAB = "工作表1";
 var RATE_MISSING_MESSAGE = "請在設定頁填匯率";
 var DEFAULT_MEMBERS = ["小明", "小華", "阿美", "大雄", "小靜"];
 var EXPENSE_HEADERS = ["id", "日期", "項目", "類型", "幣別", "原幣金額", "支付者", "分攤", "備註", "收據id", "來源", "來源列", "建立時間", "更新時間"];
 var RECEIPT_HEADERS = ["收據id", "序號", "原文", "繁中", "金額", "幣別", "分攤", "帳目id", "店家", "日期"];
+var RATE_HEADERS = ["日期", "JPY現鈔賣出", "來源", "抓取時間"];
+var FEEDBACK_HEADERS = ["時間", "旅程", "類型", "內容", "名字", "App版本", "已整理"];
+var EXPENSE_RATE_HEADER = "匯率";
+var RATE_TIME_ZONE = "Asia/Taipei";
+var FEEDBACK_TIME_ZONE = "Asia/Taipei";
+var RATE_SOURCE_LABEL = "台銀現鈔賣出（HaoRate）";
+var HAORATE_SUMMARY_URL = "https://app.haotool.org/ratewise/api/v3/summary.json";
+var HAORATE_GITHUB_BASE = "https://raw.githubusercontent.com/haotool/app/data/public/rates/v3/";
 var LEGACY_LABELS = {
   日期: 1,
   項目: 1,
@@ -297,6 +309,7 @@ function readExpenseRows_() {
       receiptId: String(values[i][index["收據id"]] || ""),
       source: String(values[i][index["來源"]] || ""),
       sourceRow: values[i][index["來源列"]] || "",
+      rate: index[EXPENSE_RATE_HEADER] == null ? null : storedRate_(values[i][index[EXPENSE_RATE_HEADER]]),
     });
   }
   return rows;
@@ -308,14 +321,17 @@ function publicState_() {
   var memberNameList = trip.members.map(function (member) { return member.name; });
   var expenses = rows.map(function (row) {
     var share = parseShareCell_(row.shareText, memberNameList);
+    // v0.18：有自己匯率的日幣帳用自己的匯率；沒有的舊帳沿用設定頁匯率。台幣不用匯率。
+    var ownRate = row.currency === "JPY" && row.rate > 0 ? row.rate : null;
+    var entryRate = ownRate != null ? ownRate : trip.rate;
     row.memberNames = share.names;
     var ordered = trip.members.filter(function (member) {
       return row.memberNames.indexOf(member.name) !== -1;
     });
-    var twdCents = toTwdCents(row.amount, row.currency, trip.rate);
+    var twdCents = toTwdCents(row.amount, row.currency, entryRate);
     var custom = customSharesFor_(share, ordered, row.amount);
     var parts = custom
-      ? splitCustomToTwdCents(twdCents, ordered, row.payerName, custom, row.currency, trip.rate)
+      ? splitCustomToTwdCents(twdCents, ordered, row.payerName, custom, row.currency, entryRate)
       : splitEqualWithRemainder(twdCents, ordered, row.payerName);
     return {
       id: row.id,
@@ -332,6 +348,9 @@ function publicState_() {
       note: row.note,
       receiptId: row.receiptId,
       source: row.source,
+      rate: row.currency === "JPY" && entryRate > 0 ? entryRate : null,
+      rateText: row.currency === "JPY" && entryRate > 0 ? formatRate(entryRate) : "",
+      ownRate: ownRate != null,
       twdCents: twdCents,
       shares: ordered.map(function (member, index) {
         return { name: member.name, memberId: member.id, twdCents: parts[index] || 0 };
@@ -380,6 +399,8 @@ function publicState_() {
         };
       }),
     },
+    rates: rateInfoForClient_(),
+    feedback: { ready: feedbackConfigured_() },
     receipt: {
       provider: String(props.getProperty("RECEIPT_PROVIDER") || "gemini"),
       ready: Boolean(props.getProperty("GEMINI_API_KEY") || props.getProperty("OPENAI_API_KEY")),
@@ -510,13 +531,15 @@ function legacyPlan_(record, trip, table) {
     if (memberCols[splitters[k]] == null) return { error: "分攤成員「" + splitters[k] + "」不在工作表1 第 1 列" };
   }
   var currency = record.currency === "JPY" ? "JPY" : "TWD";
-  if (currency === "JPY" && trip.rateMissing) return { error: RATE_MISSING_MESSAGE };
-  var twdCents = toTwdCents(record.amount, currency, trip.rate);
+  var ownRate = currency === "JPY" && record.rate > 0 ? Number(record.rate) : null;
+  if (currency === "JPY" && trip.rateMissing && ownRate == null) return { error: RATE_MISSING_MESSAGE };
+  var rate = ownRate != null ? ownRate : trip.rate;
+  var twdCents = toTwdCents(record.amount, currency, rate);
   var splitterObjs = splitters.map(function (name) { return { name: name }; });
   var parts = record.splitMode === "custom" && record.customMap
-    ? splitCustomToTwdCents(twdCents, splitterObjs, payerName, record.customMap, currency, trip.rate)
+    ? splitCustomToTwdCents(twdCents, splitterObjs, payerName, record.customMap, currency, rate)
     : splitEqualWithRemainder(twdCents, splitterObjs, payerName);
-  return { payerName: payerName, splitters: splitters, currency: currency, parts: parts };
+  return { payerName: payerName, splitters: splitters, currency: currency, parts: parts, ownRate: ownRate };
 }
 
 // 把一筆帳寫到工作表1 第 row 列。新增與修改共用，算法完全相同。
@@ -530,10 +553,25 @@ function writeLegacyRow_(table, row, record, plan) {
     sheet.getRange(row, 4).setValue(Number(record.amount));
     // 原本是台幣（F 是數字）改成日幣時，把 F 還原成 =D*匯率 公式。
     var f = sheet.getRange(row, 6).getValue();
-    if (!(typeof f === "string" && f.charAt(0) === "=")) setCellFormula_(sheet, row, 6, "=D" + row + "*E$2");
+    var fIsFormula = typeof f === "string" && f.charAt(0) === "=";
+    if (plan.ownRate != null) {
+      // v0.18：這筆帳有自己的當日匯率 → E 欄寫該匯率，F 改成 =D{r}*E{r}。
+      sheet.getRange(row, 5).setValue(plan.ownRate);
+      var own = "=D" + row + "*E" + row;
+      if (f !== own) setCellFormula_(sheet, row, 6, own);
+    } else if (!fIsFormula) {
+      setCellFormula_(sheet, row, 6, "=D" + row + "*E$2");
+      clearLegacyOwnRate_(sheet, row);
+    } else if (f.replace(/\s/g, "") === "=D" + row + "*E" + row) {
+      // 之前有自己的匯率、現在改回設定匯率：還原成共用 E$2。
+      setCellFormula_(sheet, row, 6, "=D" + row + "*E$2");
+      clearLegacyOwnRate_(sheet, row);
+    }
+    // 沒有自己匯率的日幣列：E 欄維持空白、F 維持 =D{r}*E$2，和以前完全相同。
   } else {
     sheet.getRange(row, 4).setValue("");
     sheet.getRange(row, 6).setValue(Number(record.amount));
+    clearLegacyOwnRate_(sheet, row);
   }
   sheet.getRange(row, 7).setValue(record.note ? String(record.note) : "");
   sheet.getRange(row, 8).setValue(plan.splitters.length);
@@ -751,9 +789,11 @@ function legacyMatchKey_(entry, table, trip, forceCustom) {
   shares.forEach(function (s) { byName[s.name] = s.twd; });
   var split;
   if (forceCustom) {
-    if (currency === "JPY" && !(trip.rate > 0)) return "";
+    var rowRate = num_(row[4]);
+    var matchRate = rowRate && rowRate > 0 ? rowRate : trip.rate;
+    if (currency === "JPY" && !(matchRate > 0)) return "";
     split = "C:" + ordered.map(function (n) {
-      var orig = currency === "JPY" ? byName[n] / trip.rate : byName[n];
+      var orig = currency === "JPY" ? byName[n] / matchRate : byName[n];
       return n + ":" + String(Math.round(orig * 100));
     }).join(",");
   } else {
@@ -935,12 +975,16 @@ function appendExpense_(record) {
     now,
     now,
   ]);
+  if (record.rate > 0) writeExpenseRate_(record.id, record.rate);
 }
 
 function saveExpenseRecord_(input) {
   var trip = tripFromSettings_();
   var clean = validateExpense_(input, trip);
   if (input.id) {
+    var beforeRate = expenseRowById_(String(input.id));
+    clean.rate = rateForEdit_(beforeRate, clean, trip);
+    assertRateResolved_(clean, trip);
     var rowNumber = findExpenseRow_(String(input.id));
     if (!rowNumber) throw new Error("找不到這筆帳");
     var sheet = ensureSheet_(TAB_EXPENSES, EXPENSE_HEADERS);
@@ -962,11 +1006,15 @@ function saveExpenseRecord_(input) {
       existing[12],
       new Date().toISOString(),
     ]]);
+    writeExpenseRate_(String(input.id), clean.rate);
     return syncEditedExpenseToLegacy_(String(input.id), clean, trip, before);
   }
   var newId = Utilities.getUuid();
+  clean.rate = rateForNew_(clean, trip);
+  assertRateResolved_(clean, trip);
   appendExpense_({
     id: newId,
+    rate: clean.rate,
     spentOn: clean.spentOn,
     item: clean.item,
     category: clean.category,
@@ -994,7 +1042,8 @@ function validateExpense_(input, trip) {
   if (!currency) throw new Error("請選日幣或台幣");
   var amount = Number(input.amount);
   if (!isFinite(amount) || amount <= 0 || amount > 10000000) throw new Error("金額需要大於 0");
-  if (currency === "JPY" && trip.rateMissing) throw new Error(RATE_MISSING_MESSAGE);
+  if (currency === "JPY" && trip.rateMissing && !dailyRateAvailable_(spentOn)) throw new Error(RATE_MISSING_MESSAGE);
+  rateCheckNeeded_ = currency === "JPY" && trip.rateMissing;
   var note = String(input.note || "").trim();
   if (note.length > 200) throw new Error("備註請在 200 字以內");
   var known = {};
@@ -1030,6 +1079,13 @@ function validateExpense_(input, trip) {
  * A cell is custom only when every 「、」 part is 「名字:金額」 and the part is not itself a member name.
  */
 var SHARE_COLON_ = /[:：]/;
+var rateCheckNeeded_ = false;
+
+/** 設定頁沒填匯率、而且這筆帳最後也沒有拿到當日匯率時，維持原本的提示。 */
+function assertRateResolved_(clean, trip) {
+  if (clean.currency === "JPY" && trip.rateMissing && !(clean.rate > 0)) throw new Error(RATE_MISSING_MESSAGE);
+}
+
 
 function parseShareCell_(text, memberNames) {
   var known = {};
@@ -1255,7 +1311,7 @@ function buildCsv_() {
       expense.category,
       expense.currency === "JPY" ? "日幣" : "台幣",
       expense.amount,
-      state.trip.rateText,
+      expense.currency === "JPY" && expense.rateText ? expense.rateText : state.trip.rateText,
       expense.twdCents / 100,
       expense.payerName,
       expense.splitMode === "custom"
@@ -1304,4 +1360,312 @@ function num_(value) {
 
 function pad2_(value) {
   return ("0" + Number(value)).slice(-2);
+}
+
+// ---------------------------------------------------------------------------
+// v0.18：每日台銀日圓現鈔賣出匯率
+// 「匯率紀錄」分頁：日期（Asia/Taipei）、JPY現鈔賣出、來源、抓取時間，一天一列。
+// App資料 最後一欄新增「匯率」：新帳寫入當天（或之前最近一天）的匯率；舊帳留空，沿用設定頁匯率。
+// ---------------------------------------------------------------------------
+
+function storedRate_(value) {
+  var n = num_(value);
+  return n != null && n > 0 ? n : null;
+}
+
+function todayTaipei_() {
+  return Utilities.formatDate(new Date(), RATE_TIME_ZONE, "yyyy-MM-dd");
+}
+
+function nowIsoIn_(tz) {
+  try {
+    return Utilities.formatDate(new Date(), tz, "yyyy-MM-dd'T'HH:mm:ssXXX");
+  } catch (err) {
+    return new Date().toISOString();
+  }
+}
+
+function fetchJsonText_(url) {
+  var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
+  var code = res.getResponseCode();
+  if (code < 200 || code >= 300) throw new Error("HTTP " + code);
+  return res.getContentText();
+}
+
+/**
+ * 取得台銀日圓現鈔賣出。先讀 HaoRate summary.json；失敗時改走 GitHub 鏡像：
+ * current.json → release manifest → 臺灣銀行 snapshot。
+ * 回傳 { rate, publishedAt, source }；都失敗時丟出錯誤。
+ */
+function fetchBotCashSellJpy_() {
+  var errors = [];
+  try {
+    var parsed = parseBotCashSellJpy(fetchJsonText_(HAORATE_SUMMARY_URL));
+    if (parsed) return { rate: parsed.rate, publishedAt: parsed.publishedAt, source: RATE_SOURCE_LABEL };
+    errors.push("HaoRate 回應裡找不到台銀日圓現鈔賣出");
+  } catch (err) {
+    errors.push("HaoRate：" + (err && err.message ? err.message : String(err)));
+  }
+  try {
+    var manifestPath = haoRateManifestPath_(fetchJsonText_(HAORATE_GITHUB_BASE + "current.json"));
+    if (!manifestPath) throw new Error("current.json 格式不符");
+    var snapshotPath = haoRateBotSnapshotPath_(fetchJsonText_(HAORATE_GITHUB_BASE + manifestPath));
+    if (!snapshotPath) throw new Error("manifest 裡找不到臺灣銀行資料");
+    var backup = parseBotCashSellJpy(fetchJsonText_(HAORATE_GITHUB_BASE + snapshotPath));
+    if (!backup) throw new Error("snapshot 裡找不到台銀日圓現鈔賣出");
+    return { rate: backup.rate, publishedAt: backup.publishedAt, source: RATE_SOURCE_LABEL + " GitHub 備援" };
+  } catch (err2) {
+    errors.push("GitHub 備援：" + (err2 && err2.message ? err2.message : String(err2)));
+  }
+  throw new Error(errors.join("；"));
+}
+
+function rateSheet_(create) {
+  var ss = spreadsheet_();
+  var sheet = ss.getSheetByName(TAB_RATES);
+  if (!sheet && create) sheet = ensureSheet_(TAB_RATES, RATE_HEADERS);
+  return sheet;
+}
+
+/** 讀「匯率紀錄」，回傳依日期排序的 [{ date, rate, source, fetchedAt, row }]。分頁不存在時回傳 []。 */
+function readRateHistory_() {
+  var out = [];
+  try {
+    var sheet = rateSheet_(false);
+    if (!sheet) return out;
+    var values = sheet.getDataRange().getValues();
+    if (values.length < 2) return out;
+    var index = headerIndex_(values[0]);
+    var dateCol = index["日期"] == null ? 0 : index["日期"];
+    var rateCol = index["JPY現鈔賣出"] == null ? 1 : index["JPY現鈔賣出"];
+    for (var i = 1; i < values.length; i++) {
+      var date = isoFromSheetValue_(values[i][dateCol]);
+      var rate = storedRate_(values[i][rateCol]);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || rate == null) continue;
+      out.push({
+        date: date,
+        rate: rate,
+        source: String(values[i][index["來源"] == null ? 2 : index["來源"]] || ""),
+        fetchedAt: String(values[i][index["抓取時間"] == null ? 3 : index["抓取時間"]] || ""),
+        row: i + 1,
+      });
+    }
+  } catch (err) {
+    return [];
+  }
+  out.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+  return out;
+}
+
+/** 抓今天的匯率並寫入「匯率紀錄」（同一天只保留一列）。每日觸發與「立即更新匯率」都會呼叫。 */
+function fetchDailyRate() {
+  var got = fetchBotCashSellJpy_();
+  var today = todayTaipei_();
+  var sheet = rateSheet_(true);
+  var history = readRateHistory_();
+  var fetchedAt = nowIsoIn_(RATE_TIME_ZONE);
+  var target = 0;
+  for (var i = 0; i < history.length; i++) {
+    if (history[i].date === today) { target = history[i].row; break; }
+  }
+  var values = [today, got.rate, got.source, fetchedAt];
+  if (target) sheet.getRange(target, 1, 1, 4).setValues([values]);
+  else sheet.appendRow(values);
+  return { ok: true, date: today, rate: got.rate, source: got.source, publishedAt: got.publishedAt || "", fetchedAt: fetchedAt };
+}
+
+/**
+ * 一次性設定：建立每天約 10:00（Asia/Taipei）執行 fetchDailyRate 的觸發條件。
+ * 只在 Apps Script 編輯器手動執行，不會自動執行。重複執行不會產生重複的觸發條件。
+ */
+function installDailyRateTrigger() {
+  var triggers = ScriptApp.getProjectTriggers();
+  var mine = triggers.filter(function (t) { return t.getHandlerFunction() === "fetchDailyRate"; });
+  var removed = 0;
+  for (var i = 1; i < mine.length; i++) {
+    ScriptApp.deleteTrigger(mine[i]);
+    removed += 1;
+  }
+  var created = false;
+  if (!mine.length) {
+    ScriptApp.newTrigger("fetchDailyRate").timeBased().everyDays(1).atHour(10).inTimezone(RATE_TIME_ZONE).create();
+    created = true;
+  }
+  var message = created ? "已建立每日匯率觸發條件（每天約 10:00 Asia/Taipei）"
+    : "每日匯率觸發條件已存在，沒有重複建立" + (removed ? "；已刪除 " + removed + " 個重複的觸發條件" : "");
+  try { Logger.log(message); } catch (err) {}
+  return { ok: true, created: created, removedDuplicates: removed, message: message };
+}
+
+/** 在紀錄中找 date 當天的匯率；沒有就用之前最近一天。找不到回傳 null。 */
+function lookupRateInHistory_(history, date) {
+  var best = null;
+  for (var i = 0; i < history.length; i++) {
+    if (history[i].date <= date && (!best || history[i].date > best.date)) best = history[i];
+  }
+  return best;
+}
+
+/**
+ * 決定一筆帳要用的匯率。
+ * 回傳 { rate, own, source, date }：own=true 表示寫進 App資料「匯率」欄；
+ * own=false 表示沿用設定頁匯率（rate 可能是 null，代表設定頁也沒填）。
+ */
+function resolveEntryRate_(spentOn, currency, trip, allowFetch) {
+  var manual = { rate: trip.rate > 0 ? trip.rate : null, own: false, source: "manual", date: "" };
+  if (currency !== "JPY") return { rate: null, own: false, source: "twd", date: "" };
+  var history = readRateHistory_();
+  var hit = lookupRateInHistory_(history, spentOn);
+  if (hit) return { rate: hit.rate, own: true, source: "daily", date: hit.date };
+  var today = todayTaipei_();
+  if (allowFetch && spentOn >= today) {
+    try {
+      fetchDailyRate();
+      history = readRateHistory_();
+      hit = lookupRateInHistory_(history, spentOn);
+      if (hit) return { rate: hit.rate, own: true, source: "daily", date: hit.date };
+    } catch (err) {
+      // 抓不到就改用設定頁匯率
+    }
+  }
+  return manual;
+}
+
+function rateForNew_(clean, trip) {
+  var resolved = resolveEntryRate_(clean.spentOn, clean.currency, trip, true);
+  return resolved.own ? resolved.rate : "";
+}
+
+/**
+ * 修改帳目：日期、金額或幣別有變才重新決定匯率；只改支付者、分攤、項目等則保留原本存的匯率
+ * （舊帳原本是空的，就繼續留空、沿用設定頁匯率）。
+ */
+function rateForEdit_(before, clean, trip) {
+  var stored = before && before.rate > 0 ? before.rate : "";
+  if (!before) return rateForNew_(clean, trip);
+  var beforeAmount = Math.round((Number(before.amount) || 0) * 100);
+  var changed = before.spentOn !== clean.spentOn || beforeAmount !== Math.round(clean.amount * 100) || before.currency !== clean.currency;
+  if (!changed) return clean.currency === "JPY" ? stored : "";
+  return rateForNew_(clean, trip);
+}
+
+/** 設定頁沒填匯率時，只要匯率紀錄裡有資料，日幣帳仍可用當日匯率入帳。 */
+function dailyRateAvailable_(spentOn) {
+  try {
+    var history = readRateHistory_();
+    if (lookupRateInHistory_(history, spentOn)) return true;
+    return spentOn >= todayTaipei_();
+  } catch (err) {
+    return false;
+  }
+}
+
+function expenseRateColumn_(sheet, create) {
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  var last = 0;
+  for (var i = 0; i < headers.length; i++) {
+    if (String(headers[i] == null ? "" : headers[i]).trim() === EXPENSE_RATE_HEADER) return i + 1;
+    if (String(headers[i] == null ? "" : headers[i]).trim()) last = i + 1;
+  }
+  if (!create) return 0;
+  var col = Math.max(last, EXPENSE_HEADERS.length) + 1;
+  if (typeof sheet.getMaxColumns === "function" && typeof sheet.insertColumnsAfter === "function") {
+    var max = sheet.getMaxColumns();
+    if (max < col) sheet.insertColumnsAfter(max, col - max);
+  }
+  sheet.getRange(1, col).setValue(EXPENSE_RATE_HEADER).setFontWeight("bold");
+  return col;
+}
+
+/** 寫入或清除 App資料 某一筆帳的「匯率」欄。只動這一欄，不改其他欄。 */
+function writeExpenseRate_(id, rate) {
+  var sheet = ensureSheet_(TAB_EXPENSES, EXPENSE_HEADERS);
+  var value = rate > 0 ? Number(rate) : "";
+  var col = expenseRateColumn_(sheet, value !== "");
+  if (!col) return;
+  var row = findExpenseRow_(id);
+  if (!row) return;
+  var cell = sheet.getRange(row, col);
+  var current = cell.getValue();
+  if (value === "" && (current === "" || current == null)) return;
+  cell.setValue(value);
+}
+
+function clearLegacyOwnRate_(sheet, row) {
+  var cell = sheet.getRange(row, 5);
+  var v = cell.getValue();
+  if (v === "" || v == null) return;
+  if (typeof v === "string" && v.charAt(0) === "=") return;
+  cell.setValue("");
+}
+
+function rateInfoForClient_() {
+  var history = readRateHistory_();
+  var latest = history.length ? history[history.length - 1] : null;
+  return {
+    today: todayTaipei_(),
+    history: history.map(function (h) { return { date: h.date, rate: h.rate, rateText: formatRate(h.rate) }; }),
+    latest: latest ? { date: latest.date, rate: latest.rate, rateText: formatRate(latest.rate), source: latest.source, fetchedAt: latest.fetchedAt } : null,
+  };
+}
+
+/** 設定頁「立即更新匯率」。 */
+function updateDailyRate() {
+  return withLock_(function () {
+    ensureSetup_();
+    var warning = "";
+    var notice = "";
+    try {
+      var got = fetchDailyRate();
+      notice = "已更新匯率：台銀現鈔賣出 " + formatRate(got.rate) + "（" + got.date + "）";
+    } catch (err) {
+      warning = "匯率更新失敗，暫時沿用原本的匯率：" + (err && err.message ? err.message : String(err));
+    }
+    return pack_(notice, warning);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// v0.18：意見回饋
+// ---------------------------------------------------------------------------
+
+function feedbackConfigured_() {
+  return Boolean(String(FEEDBACK_SPREADSHEET_ID || "").trim());
+}
+
+/** 去掉前後空白、限制長度，開頭是 = + - @ 時前面加 ' ，避免被試算表當成公式。 */
+function sanitizeFeedbackText_(value, max) {
+  var text = String(value == null ? "" : value).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").trim();
+  if (max && text.length > max) text = text.slice(0, max).trim();
+  if (/^[=+\-@]/.test(text)) text = "'" + text;
+  return text;
+}
+
+function submitFeedback(input) {
+  return withLock_(function () {
+    ensureSetup_();
+    input = input || {};
+    if (!feedbackConfigured_()) throw new Error("回饋功能尚未設定");
+    var content = String(input.content == null ? "" : input.content).trim();
+    if (!content) throw new Error("請填寫回饋內容");
+    if (content.length > 1000) throw new Error("回饋內容請在 1000 字以內");
+    var type = String(input.type || "").trim();
+    if (["問題", "建議", "其他"].indexOf(type) === -1) type = "其他";
+    var trip = tripFromSettings_();
+    var version = typeof APP_VERSION === "string" ? APP_VERSION : "";
+    var row = [
+      nowIsoIn_(FEEDBACK_TIME_ZONE),
+      sanitizeFeedbackText_(trip.name, 80),
+      type,
+      sanitizeFeedbackText_(content, 1000),
+      sanitizeFeedbackText_(input.name, 40),
+      sanitizeFeedbackText_(version, 40),
+      "",
+    ];
+    var book = SpreadsheetApp.openById(String(FEEDBACK_SPREADSHEET_ID).trim());
+    var sheet = book.getSheetByName(TAB_FEEDBACK) || book.getSheets()[0];
+    sheet.appendRow(row);
+    return pack_("謝謝你的回饋！");
+  });
 }

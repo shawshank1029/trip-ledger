@@ -1,3 +1,6 @@
+// v0.18：伺服器端版號（意見回饋會記錄）。要和 App.html 的 APP_VERSION 一致。
+var APP_VERSION = "Beta v0.18";
+
 /** Web app entry points. The browser calls these with google.script.run. */
 
 function doGet() {
@@ -37,7 +40,10 @@ function previewCommand(text) {
     var names = trip.members
       .filter(function (member) { return value.memberIds.indexOf(member.id) !== -1; })
       .map(function (member) { return member.name; });
-    var twdCents = toTwdCents(value.amount, value.currency, trip.rate);
+    // v0.18：預覽也用該日期的當日匯率（預覽不連網抓匯率）。
+    var previewRate = resolveEntryRate_(value.spentOn, value.currency, trip, false);
+    var rateUsed = previewRate.own ? previewRate.rate : trip.rate;
+    var twdCents = toTwdCents(value.amount, value.currency, rateUsed);
     var each = names.length ? Math.round(twdCents / names.length) : 0;
     return {
       ok: true,
@@ -177,6 +183,7 @@ function confirmReceipt(payload) {
     var receiptId = Utilities.getUuid();
     var expenseIds = [];
     var warnings = [];
+    var receiptRate = null; // v0.18：同一張收據的品項共用同一個匯率，只決定一次
     items.forEach(function (item) {
       var expenseId = Utilities.getUuid();
       expenseIds.push(expenseId);
@@ -193,8 +200,12 @@ function confirmReceipt(payload) {
           .join(" · ")
           .slice(0, 200),
       }, trip);
+      if (receiptRate == null) receiptRate = rateForNew_(clean, trip);
+      clean.rate = receiptRate;
+      assertRateResolved_(clean, trip);
       appendExpense_({
         id: expenseId,
+        rate: clean.rate,
         spentOn: clean.spentOn,
         item: clean.item,
         category: clean.category,
@@ -241,4 +252,9 @@ function formatPlain_(amount) {
   var parts = fixed.split(".");
   parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return parts.join(".");
+}
+
+// v0.18：設定頁「立即更新匯率」。
+function updateDailyRateNow() {
+  return updateDailyRate();
 }
