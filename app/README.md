@@ -2,7 +2,7 @@
 
 這裡是旅帳記帳網頁 App 的 Google Apps Script 程式碼。repo 根目錄的其他檔案是「我的旅帳」列表網站（GitHub Pages），只負責把每一趟的 Apps Script 網頁嵌進頁面；真正記帳、結算的程式在這個 `app/` 資料夾。
 
-目前版本：**Beta v0.16**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.16」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
+目前版本：**Beta v0.17**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.17」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 ## 檔案
 
@@ -36,6 +36,7 @@ node tests/ledger.test.js
 node tests/custom_split.test.js
 node tests/fill_rest.test.js
 node tests/sync_edit_delete.test.js
+node tests/receipt_groups.test.js
 ```
 
 ## 上線方式
@@ -47,6 +48,13 @@ node tests/sync_edit_delete.test.js
 5. 手機上請把旅帳從背景完全關閉後重開，才會載入新版畫面；底部的版號可以用來確認是否已是新版。
 
 每次上線後，請同步更新 `gas/App.html` 的 `APP_VERSION`、`CHANGELOG.md`，並打上版本標籤（例如 `v0.14-beta`）。
+
+## 「明細」頁的收據母項（v0.17 起）
+
+- 相同「收據id」的帳目會收合成一個母項；只有一個品項的收據也一樣。沒有「收據id」的帳目維持原本顯示。
+- 店名優先讀取「收據明細」的「店家」，其次是備註中「 · 」前面的文字，都沒有時顯示「收據」。
+- 母項合計是目前剩下的子項加總。展開後可刪除單項，或按「刪除整張收據」；整張刪除會逐項沿用原本的刪除與「工作表1」同步流程。
+- 原始的「收據明細」紀錄會保留，不會因為刪除整張收據而清除。
 
 ## 與「工作表1」的同步（v0.16 起）
 
