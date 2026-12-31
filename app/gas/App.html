@@ -1,6 +1,6 @@
 <script>
 // 版號只在這裡定義一次；上線新版本時更新這裡。
-var APP_VERSION = "Beta v0.17";
+var APP_VERSION = "Beta v0.18";
 var state = null;
 var tab = "entry";
 var mode = "receipt";
@@ -16,7 +16,10 @@ var busy = false;
 var submittingAction = "";
 var submittingText = "";
 var submittingKey = "";
-var WRITE_CALLS = { confirmReceipt: true, addCommand: true, saveExpense: true, deleteExpense: true, deleteReceiptExpenses: true, saveSettings: true };
+var WRITE_CALLS = { confirmReceipt: true, addCommand: true, saveExpense: true, deleteExpense: true, deleteReceiptExpenses: true, saveSettings: true, updateDailyRate: true, submitFeedback: true };
+var feedbackDraft = { type: "問題", content: "", name: "" };
+var feedbackThanks = "";
+var feedbackJustSent = false;
 var commandDraft = "";
 var formDraft = null;
 var formShownFor = null;
@@ -32,7 +35,8 @@ function esc(value) {
 }
 
 function submitBusyText(name) {
-  if (name === "deleteReceiptExpenses") return "處理中…";
+  if (name === "deleteReceiptExpenses" || name === "updateDailyRate") return "處理中…";
+  if (name === "submitFeedback") return "送出中…";
   if (name === "deleteExpense") return "刪除中…";
   if (name === "saveExpense" || name === "saveSettings") return "儲存中，請稍候…";
   return "入帳中，請稍候…";
@@ -113,6 +117,8 @@ function call(name, args, done, key) {
   else if (name === "confirmReceipt") runner.confirmReceipt(args[0]);
   else if (name === "saveSettings") runner.saveSettings(args[0]);
   else if (name === "exportCsv") runner.exportCsv();
+  else if (name === "updateDailyRate") runner.updateDailyRate();
+  else if (name === "submitFeedback") runner.submitFeedback(args[0]);
 }
 
 function clearSubmitting() {
@@ -126,6 +132,8 @@ function submitButton() {
   if (submittingAction === "addCommand") return document.getElementById("save-command");
   if (submittingAction === "saveExpense") return document.getElementById("save-form");
   if (submittingAction === "saveSettings") return document.getElementById("save-settings");
+  if (submittingAction === "updateDailyRate") return document.getElementById("update-rate");
+  if (submittingAction === "submitFeedback") return document.getElementById("fb-submit");
   if (submittingAction === "deleteExpense" && submittingKey) {
     var dels = document.querySelectorAll("[data-del]");
     for (var i = 0; i < dels.length; i++) {
@@ -176,7 +184,7 @@ function applySubmitLock() {
     bar.className = "submit-loading";
     bar.setAttribute("role", "status");
     bar.setAttribute("aria-live", "polite");
-    var text = submittingAction === "deleteReceiptExpenses" ? "處理中…正在刪除整張收據，請勿重複點擊。" : submittingAction === "deleteExpense" ? "正在刪除帳目，請稍候（請勿重複點擊）…" : "正在寫入帳本，請稍候（請勿重複點擊）…";
+    var text = submittingAction === "deleteReceiptExpenses" ? "處理中…正在刪除整張收據，請勿重複點擊。" : submittingAction === "deleteExpense" ? "正在刪除帳目，請稍候（請勿重複點擊）…" : submittingAction === "updateDailyRate" ? "正在更新匯率，請稍候…" : submittingAction === "submitFeedback" ? "正在送出回饋，請稍候…" : "正在寫入帳本，請稍候（請勿重複點擊）…";
     bar.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>' + text + "</span>";
     if (button && button.parentNode) button.parentNode.insertBefore(bar, button.nextSibling);
     else main.appendChild(bar);
@@ -366,6 +374,7 @@ function render() {
   renderVersionLabel();
   if (receipt && (document.getElementById("r-date") || document.querySelector("[data-item]"))) captureReceiptDraft();
   if (document.getElementById("save-form")) captureFormDraft();
+  captureFeedbackDraft();
   var title = document.getElementById("title");
   var range = document.getElementById("range");
   var meta = document.getElementById("meta");
@@ -458,6 +467,7 @@ function formHtml() {
     '<label>類型</label><input id="category" value="' + esc(expense ? expense.category : "") + '" placeholder="新幹線、晚餐">' +
     '<label>金額</label><div class="row"><input id="amount" inputmode="decimal" value="' + esc(expense ? expense.amount : "") + '" placeholder="3000">' +
     '<select id="currency"><option value="JPY"' + (!expense || expense.currency === "JPY" ? " selected" : "") + '>日幣</option><option value="TWD"' + (expense && expense.currency === "TWD" ? " selected" : "") + ">台幣</option></select></div>" +
+    '<p class="rate-line muted" id="rate-line" aria-live="polite"></p>' +
     '<label>誰付的</label><div class="chips" id="payer">' + people((expense ? [expense.payerName] : [state.members[0].name]), true) + "</div>" +
     '<label>分攤方式</label><div class="seg split-seg" id="split-mode">' +
     '<button type="button" data-split="equal" class="' + (custom ? "" : "on") + '">平均分攤</button>' +
@@ -753,6 +763,7 @@ function receiptHtml() {
     '<label>店家</label><input id="r-merchant" value="' + esc(extraction.merchant || "") + '">' +
     '<label>類型</label><input id="r-category" value="餐飲">' +
     '<label>總額</label><div class="row"><input id="r-total" value="' + esc(extraction.total || "") + '"><select id="r-currency"><option' + (extraction.currency !== "TWD" ? " selected" : "") + '>JPY</option><option' + (extraction.currency === "TWD" ? " selected" : "") + ">TWD</option></select></div>" +
+    '<p class="rate-line muted" id="r-rate-line" aria-live="polite"></p>' +
     '<label>誰付的</label><div class="chips" id="payer">' + people([receipt.draft && receipt.draft.payer ? receipt.draft.payer : state.members[0].name], true) + "</div></div>";
   ensureReceiptCards();
   (receipt.distributed.warnings || []).forEach(function (warning) {
@@ -967,6 +978,7 @@ function ledgerExpenseHtml(expense) {
         "</div><div>" + esc(formatMoneyClient(expense)) + "</div></div><p>" + esc(expense.payerName) + "付 · " + esc(expense.memberNames.join("、")) + "</p>" +
         (expense.splitMode === "custom" ? '<p class="muted custom-note">自訂金額：' + esc((expense.customShares || []).map(function (share) { return share.name + " " + formatShareClient(share.amount, expense.currency); }).join("、")) + "</p>" : "") +
         (expense.note ? '<p class="muted">' + esc(expense.note) + "</p>" : "") +
+        (expense.currency === "JPY" && expense.rateText ? '<p class="muted entry-rate">匯率 ' + esc(expense.rateText) + (expense.ownRate ? "（當日台銀現鈔賣出）" : "（設定匯率）") + "</p>" : "") +
         '<button class="ghost" type="button" data-edit="' + esc(expense.id) + '">修改</button> <button class="danger" type="button" data-del="' + esc(expense.id) + '">刪除</button></article>';
 }
 
@@ -1041,6 +1053,8 @@ function settingsHtml() {
     "<label>成員</label>" + members +
     '<div class="row"><input id="new-member" placeholder="新成員"><button class="ghost" id="add-member" type="button">加入</button></div>' +
     '<button class="primary" id="save-settings" type="button">儲存設定</button>' +
+    rateSettingsHtml() +
+    feedbackHtml() +
     '<section class="card"><b>分享連結</b><p style="word-break:break-all">' + esc(WEB_APP_URL || "部署成網頁應用程式後，這裡會出現 /exec 網址") + "</p>" +
     '<p class="muted">誰有這條連結都能改帳。執行時用的是你的 Google 帳號，朋友不用登入。</p>' +
     '<button class="ghost" id="copy" type="button">複製連結</button></section>' +
@@ -1317,6 +1331,7 @@ function bind() {
   };
   var copy = document.getElementById("copy");
   if (copy) copy.onclick = copyLink;
+  bindRateAndFeedback();
 }
 
 function copyLink() {
@@ -1386,4 +1401,115 @@ function compress(file) {
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { setupPullToRefresh(); boot(); });
 else { setupPullToRefresh(); boot(); }
+
+// ---- v0.18：當日匯率顯示與意見回饋 ----
+function rateLookupClient(date) {
+  var info = state && state.rates;
+  var history = (info && info.history) || [];
+  var best = null;
+  history.forEach(function (h) {
+    if (h.date <= date && (!best || h.date > best.date)) best = h;
+  });
+  return best;
+}
+
+function manualRateText() {
+  return state.trip.rateMissing ? "尚未設定" : state.trip.rateText;
+}
+
+function rateLineText(date, currency, expense) {
+  if (currency === "TWD") return "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return "";
+  // 修改舊帳而且日期、金額、幣別都沒改時，會保留原本的設定匯率。
+  if (expense && !expense.ownRate) {
+    var amountEl = document.getElementById("amount");
+    var sameAmount = amountEl && Math.round(Number(amountEl.value) * 100) === Math.round(Number(expense.amount) * 100);
+    if (date === expense.spentOn && currency === expense.currency && sameAmount) return "使用設定匯率 " + manualRateText();
+  }
+  var hit = rateLookupClient(date);
+  if (hit) return "今日匯率：台銀現鈔賣出 " + hit.rateText + "（" + hit.date + "）";
+  return "使用設定匯率 " + manualRateText();
+}
+
+function updateRateLines() {
+  var line = document.getElementById("rate-line");
+  if (line) {
+    var expense = editingId ? findExpense(editingId) : null;
+    var currency = document.getElementById("currency").value === "TWD" ? "TWD" : "JPY";
+    line.textContent = rateLineText(document.getElementById("spentOn").value, currency, expense);
+  }
+  var rline = document.getElementById("r-rate-line");
+  if (rline) {
+    var rc = document.getElementById("r-currency");
+    rline.textContent = rateLineText(document.getElementById("r-date").value, rc && rc.value === "TWD" ? "TWD" : "JPY", null);
+  }
+}
+
+function rateSettingsHtml() {
+  var latest = state.rates && state.rates.latest;
+  return '<section class="card" id="rate-card"><b>每日匯率（台銀現鈔賣出）</b>' +
+    '<p class="muted">' + (latest ? "最近抓到的匯率：" + esc(latest.rateText) + "（" + esc(latest.date) + "）" : "還沒有抓到每日匯率，新的日幣帳會先用上面的設定匯率。") + "</p>" +
+    '<p class="muted">新記的日幣帳會用帳目日期當天（或之前最近一天）的台銀現鈔賣出匯率；之前記好的帳維持原本的設定匯率。每天約 10:00 自動更新。</p>' +
+    '<button class="ghost" id="update-rate" type="button">立即更新匯率</button></section>';
+}
+
+function feedbackHtml() {
+  var ready = Boolean(state.feedback && state.feedback.ready);
+  var types = ["問題", "建議", "其他"].map(function (t) {
+    return '<option value="' + t + '"' + (feedbackDraft.type === t ? " selected" : "") + ">" + t + "</option>";
+  }).join("");
+  return '<section class="card" id="feedback-card"><b>意見回饋</b>' +
+    (feedbackThanks ? '<div class="banner ok" id="feedback-thanks">' + esc(feedbackThanks) + "</div>" : "") +
+    (ready
+      ? '<label for="fb-type">類型</label><select id="fb-type">' + types + "</select>" +
+        '<label for="fb-content">內容</label><textarea id="fb-content" maxlength="1000" placeholder="遇到的問題或想要的功能（最多 1000 字）">' + esc(feedbackDraft.content) + "</textarea>" +
+        '<label for="fb-name">名字（可不填）</label><input id="fb-name" maxlength="40" value="' + esc(feedbackDraft.name) + '">' +
+        '<button class="primary" id="fb-submit" type="button">送出</button>'
+      : '<p class="muted" id="feedback-disabled">回饋功能尚未設定</p>') +
+    "</section>";
+}
+
+function captureFeedbackDraft() {
+  var content = document.getElementById("fb-content");
+  if (!content || feedbackJustSent) { feedbackJustSent = false; return; }
+  feedbackDraft = {
+    type: document.getElementById("fb-type").value,
+    content: content.value,
+    name: document.getElementById("fb-name").value,
+  };
+}
+
+function bindRateAndFeedback() {
+  ["spentOn", "currency", "amount", "r-date", "r-currency"].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("change", updateRateLines);
+    el.addEventListener("input", updateRateLines);
+  });
+  updateRateLines();
+  var update = document.getElementById("update-rate");
+  if (update) update.onclick = function () { call("updateDailyRate", []); };
+  var submit = document.getElementById("fb-submit");
+  if (submit) submit.onclick = function () {
+    captureFeedbackDraft();
+    var content = feedbackDraft.content.trim();
+    if (!content) {
+      errorText = "請填寫回饋內容";
+      render();
+      return;
+    }
+    if (content.length > 1000) {
+      errorText = "回饋內容請在 1000 字以內";
+      render();
+      return;
+    }
+    feedbackThanks = "";
+    call("submitFeedback", [{ type: feedbackDraft.type, content: content, name: feedbackDraft.name }], function () {
+      feedbackDraft = { type: "問題", content: "", name: "" };
+      feedbackThanks = "謝謝你的回饋！";
+      feedbackJustSent = true;
+      notice = "";
+    });
+  };
+}
 </script>

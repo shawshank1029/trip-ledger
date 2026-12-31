@@ -2,17 +2,18 @@
 
 這裡是旅帳記帳網頁 App 的 Google Apps Script 程式碼。repo 根目錄的其他檔案是「我的旅帳」列表網站（GitHub Pages），只負責把每一趟的 Apps Script 網頁嵌進頁面；真正記帳、結算的程式在這個 `app/` 資料夾。
 
-目前版本：**Beta v0.17**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.17」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
+目前版本：**Beta v0.18**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.18」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 ## 檔案
 
 | 檔案 | 在 Apps Script 裡的名稱 | 用途 |
 |---|---|---|
 | `gas/Code.js` | `Code.gs` | 網頁入口 `doGet` 與前端呼叫的伺服器函式 |
-| `gas/SheetStore.js` | `SheetStore.gs` | 讀寫試算表（設定、App資料、收據明細），同步「工作表1」、結算 |
+| `gas/SheetStore.js` | `SheetStore.gs` | 讀寫試算表（設定、App資料、收據明細、匯率紀錄），同步「工作表1」、結算、每日匯率與意見回饋 |
 | `gas/Parser.js` | `Parser.gs` | 解析「記帳 …」指令 |
 | `gas/Money.js` | `Money.gs` | 金額、匯率換算與分攤計算 |
 | `gas/Receipt.js` | `Receipt.gs` | 呼叫 Gemini 辨識收據 |
+| `gas/Rate.js` | `Rate.gs` | 解析 HaoRate 開放資料，取出台銀日圓現鈔賣出匯率（v0.18 新增） |
 | `gas/ReceiptMath.js` | `ReceiptMath.gs` | 收據品項、稅與折扣的計算 |
 | `gas/Index.html` | `Index.html` | 頁面骨架（含底部版號位置） |
 | `gas/Styles.html` | `Styles.html` | 樣式 |
@@ -37,6 +38,7 @@ node tests/custom_split.test.js
 node tests/fill_rest.test.js
 node tests/sync_edit_delete.test.js
 node tests/receipt_groups.test.js
+node tests/rates_feedback.test.js
 ```
 
 ## 上線方式
@@ -48,6 +50,27 @@ node tests/receipt_groups.test.js
 5. 手機上請把旅帳從背景完全關閉後重開，才會載入新版畫面；底部的版號可以用來確認是否已是新版。
 
 每次上線後，請同步更新 `gas/App.html` 的 `APP_VERSION`、`CHANGELOG.md`，並打上版本標籤（例如 `v0.14-beta`）。
+
+## 每日匯率（v0.18 起）
+
+- 匯率來源：HaoRate 開放資料（<https://app.haotool.org/ratewise/open-data/>）整理的臺灣銀行牌告，取「日圓、臨櫃現鈔、銀行賣出」的價格，也就是用台幣買日圓現鈔的價格（1 日圓 = 多少台幣）。先讀 `https://app.haotool.org/ratewise/api/v3/summary.json`；失敗時改讀 GitHub 鏡像 `https://raw.githubusercontent.com/haotool/app/data/public/rates/v3/current.json`，再依序取得 manifest 與臺灣銀行的 snapshot。
+- 抓到的匯率寫進試算表新分頁「匯率紀錄」（日期、JPY現鈔賣出、來源、抓取時間），日期以 Asia/Taipei 計算，一天一列。週末或假日銀行沒有更新時，抓到的是最近一次牌告。
+- 新帳的匯率：用帳目「日期」當天的紀錄；沒有就用之前最近一天。完全沒有可用紀錄時，會先抓一次今天的匯率，而且只用於日期是今天或之後的帳。仍然沒有時，沿用「設定」頁的匯率。
+- 每筆帳的匯率記在「App資料」最後一欄「匯率」（第 15 欄，原本 14 欄順序不變）。這一欄空白的帳（v0.18 以前記的帳）一律沿用設定頁匯率，不會被補寫或改動。
+- 修改帳目時，只有日期、金額或幣別改變才重新決定匯率；只改支付者、分攤、項目等會保留原本的匯率。台幣帳不使用匯率。
+- 「工作表1」：有自己匯率的日幣帳，E 欄寫該筆匯率、F 欄為 `=D{r}*E{r}`；其他日幣帳維持 E 欄空白、F 欄 `=D{r}*E$2`。
+- 設定頁的「立即更新匯率」可以手動抓一次。
+
+### 一次性設定：`installDailyRateTrigger()`
+
+上線 v0.18 後，請在 Apps Script 編輯器手動執行一次 `installDailyRateTrigger()`，建立每天約 10:00（Asia/Taipei）自動執行 `fetchDailyRate` 的觸發條件。重複執行不會建立重複的觸發條件。這個函式不會在部署或開啟 App 時自動執行。第一次執行 `installDailyRateTrigger`、`fetchDailyRate` 或在設定頁按「立即更新匯率」時，Google 會要求重新授權（新增「連線至外部服務」與「管理觸發條件」權限）。
+
+## 意見回饋（v0.18 起）
+
+- 設定頁的「意見回饋」可以選類型（問題／建議／其他）、填內容（必填，最多 1000 字）和名字（可不填）。
+- 回饋會新增到集中試算表的「回饋」分頁，欄位為：時間、旅程、類型、內容、名字、App版本、已整理。「時間」是 ISO 格式、Asia/Taipei 時區；「已整理」留空。
+- 集中試算表 ID 寫在 `SheetStore.gs` 的 `FEEDBACK_SPREADSHEET_ID`。公開版本留空，此時表單顯示「回饋功能尚未設定」；線上版本另外填入，不要提交到 GitHub。
+- 內容、名字和旅程名稱會去掉前後空白並限制長度；開頭是 `=`、`+`、`-`、`@` 時會在前面加上 `'`，避免被試算表當成公式。
 
 ## 「明細」頁的收據母項（v0.17 起）
 
