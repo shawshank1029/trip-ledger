@@ -1,6 +1,6 @@
 <script>
 // 版號只在這裡定義一次；上線新版本時更新這裡。
-var APP_VERSION = "Beta v0.16";
+var APP_VERSION = "Beta v0.17";
 var state = null;
 var tab = "entry";
 var mode = "receipt";
@@ -16,7 +16,7 @@ var busy = false;
 var submittingAction = "";
 var submittingText = "";
 var submittingKey = "";
-var WRITE_CALLS = { confirmReceipt: true, addCommand: true, saveExpense: true, deleteExpense: true, saveSettings: true };
+var WRITE_CALLS = { confirmReceipt: true, addCommand: true, saveExpense: true, deleteExpense: true, deleteReceiptExpenses: true, saveSettings: true };
 var commandDraft = "";
 var formDraft = null;
 var formShownFor = null;
@@ -32,6 +32,7 @@ function esc(value) {
 }
 
 function submitBusyText(name) {
+  if (name === "deleteReceiptExpenses") return "處理中…";
   if (name === "deleteExpense") return "刪除中…";
   if (name === "saveExpense" || name === "saveSettings") return "儲存中，請稍候…";
   return "入帳中，請稍候…";
@@ -107,6 +108,7 @@ function call(name, args, done, key) {
   else if (name === "addCommand") runner.addCommand(args[0]);
   else if (name === "saveExpense") runner.saveExpense(args[0]);
   else if (name === "deleteExpense") runner.deleteExpense(args[0]);
+  else if (name === "deleteReceiptExpenses") runner.deleteReceiptExpenses(args[0]);
   else if (name === "extractReceipt") runner.extractReceipt(args[0]);
   else if (name === "confirmReceipt") runner.confirmReceipt(args[0]);
   else if (name === "saveSettings") runner.saveSettings(args[0]);
@@ -128,6 +130,12 @@ function submitButton() {
     var dels = document.querySelectorAll("[data-del]");
     for (var i = 0; i < dels.length; i++) {
       if (dels[i].getAttribute("data-del") === submittingKey) return dels[i];
+    }
+  }
+  if (submittingAction === "deleteReceiptExpenses" && submittingKey) {
+    var receiptDels = document.querySelectorAll("[data-del-receipt]");
+    for (var r = 0; r < receiptDels.length; r++) {
+      if (receiptDels[r].getAttribute("data-del-receipt") === submittingKey) return receiptDels[r];
     }
   }
   return null;
@@ -168,7 +176,7 @@ function applySubmitLock() {
     bar.className = "submit-loading";
     bar.setAttribute("role", "status");
     bar.setAttribute("aria-live", "polite");
-    var text = submittingAction === "deleteExpense" ? "正在刪除帳目，請稍候（請勿重複點擊）…" : "正在寫入帳本，請稍候（請勿重複點擊）…";
+    var text = submittingAction === "deleteReceiptExpenses" ? "處理中…正在刪除整張收據，請勿重複點擊。" : submittingAction === "deleteExpense" ? "正在刪除帳目，請稍候（請勿重複點擊）…" : "正在寫入帳本，請稍候（請勿重複點擊）…";
     bar.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>' + text + "</span>";
     if (button && button.parentNode) button.parentNode.insertBefore(bar, button.nextSibling);
     else main.appendChild(bar);
@@ -882,24 +890,124 @@ function restoreReceiptDraft() {
   });
 }
 
-function ledgerHtml() {
-  var cards = state.summary.balances.map(function (balance, index) {
-    return '<div class="mini"><div style="color:' + COLORS[index % COLORS.length] + '">' + esc(balance.name) + "</div><b>" + esc(balance.owedText) + '</b><div class="muted">已付 ' + esc(balance.paidText) + "</div></div>";
-  }).join("");
-  var groups = {};
-  var order = [];
-  state.expenses.forEach(function (expense) {
-    if (!groups[expense.spentOn]) { groups[expense.spentOn] = []; order.push(expense.spentOn); }
-    groups[expense.spentOn].push(expense);
+// v0.17：只改變「明細」的顯示方式，不改資料與結算。
+// RECEIPT-GROUPING-START
+function ledgerReceiptId(expense) {
+  return expense && expense.receiptId != null ? String(expense.receiptId).trim() : "";
+}
+
+function groupLedgerExpenses(expenses, merchants) {
+  var result = [];
+  var byReceipt = Object.create(null);
+  merchants = merchants || {};
+  (expenses || []).forEach(function (expense) {
+    var id = ledgerReceiptId(expense);
+    if (!id) {
+      result.push({ type: "expense", expense: expense });
+      return;
+    }
+    var group = byReceipt[id];
+    if (!group) {
+      group = { type: "receipt", receiptId: id, items: [], dates: [], payers: [], totals: [], twdCents: 0 };
+      byReceipt[id] = group;
+      result.push(group);
+    }
+    group.items.push(expense);
+    if (group.dates.indexOf(expense.spentOn) === -1) group.dates.push(expense.spentOn);
+    if (group.payers.indexOf(expense.payerName) === -1) group.payers.push(expense.payerName);
+    var total = null;
+    group.totals.forEach(function (t) { if (t.currency === expense.currency) total = t; });
+    if (!total) {
+      total = { currency: expense.currency, amount: 0, twdCents: 0 };
+      group.totals.push(total);
+    }
+    total.amount += Math.round((Number(expense.amount) || 0) * 100);
+    total.twdCents += Number(expense.twdCents) || 0;
+    group.twdCents += Number(expense.twdCents) || 0;
   });
-  var list = order.map(function (date) {
-    return "<h3>" + esc(date.slice(5).replace("-", "/")) + "</h3>" + groups[date].map(function (expense) {
+  result.forEach(function (group) {
+    if (group.type !== "receipt") return;
+    group.totals.forEach(function (t) { t.amount = t.amount / 100; });
+    var store = "";
+    if (Object.prototype.hasOwnProperty.call(merchants, group.receiptId) && merchants[group.receiptId] != null) {
+      store = String(merchants[group.receiptId]).trim();
+    }
+    for (var i = 0; !store && i < group.items.length; i++) {
+      var note = String(group.items[i].note || "");
+      var at = note.indexOf(" · ");
+      if (at !== -1) store = note.slice(0, at).trim();
+    }
+    group.store = store || "收據";
+    group.date = group.items[0].spentOn;
+    group.count = group.items.length;
+    group.payerText = group.payers.length > 1 ? "多位付款人" : group.payers[0] + "付";
+  });
+  return result;
+}
+// RECEIPT-GROUPING-END
+
+var RECEIPT_OPEN_KEY = "trip-ledger-open-receipts";
+var openReceipts = Object.create(null);
+try {
+  var savedOpenReceipts = JSON.parse(window.sessionStorage.getItem(RECEIPT_OPEN_KEY) || "[]");
+  if (Array.isArray(savedOpenReceipts)) savedOpenReceipts.forEach(function (id) { openReceipts[String(id)] = true; });
+} catch (err) {}
+
+function setReceiptOpen(id, open) {
+  if (open) openReceipts[id] = true;
+  else delete openReceipts[id];
+  try {
+    window.sessionStorage.setItem(RECEIPT_OPEN_KEY, JSON.stringify(Object.keys(openReceipts)));
+  } catch (err) {}
+}
+
+function ledgerExpenseHtml(expense) {
       return '<article class="card"><div class="line"><div><b>' + esc(expense.item) + "</b>" +
         (expense.item !== expense.category ? '<div class="muted">' + esc(expense.category) + "</div>" : "") +
         "</div><div>" + esc(formatMoneyClient(expense)) + "</div></div><p>" + esc(expense.payerName) + "付 · " + esc(expense.memberNames.join("、")) + "</p>" +
         (expense.splitMode === "custom" ? '<p class="muted custom-note">自訂金額：' + esc((expense.customShares || []).map(function (share) { return share.name + " " + formatShareClient(share.amount, expense.currency); }).join("、")) + "</p>" : "") +
         (expense.note ? '<p class="muted">' + esc(expense.note) + "</p>" : "") +
         '<button class="ghost" type="button" data-edit="' + esc(expense.id) + '">修改</button> <button class="danger" type="button" data-del="' + esc(expense.id) + '">刪除</button></article>';
+}
+
+function receiptGroupAmountHtml(group) {
+  var totals = group.totals;
+  if (totals.length === 1) return esc(formatMoneyClient(totals[0]));
+  // 子項被改成不同幣別時，各幣別分開列，台幣合計只顯示一次。
+  return esc(totals.map(function (t) {
+    return (t.currency === "JPY" ? "¥" : "NT$") + Number(t.amount).toLocaleString("zh-TW", { maximumFractionDigits: 2 });
+  }).join(" + ") + " → NT$" + Math.round(group.twdCents / 100).toLocaleString("zh-TW"));
+}
+
+function receiptGroupHtml(group, index) {
+  var open = Boolean(openReceipts[group.receiptId]);
+  var bodyId = "receipt-items-" + index;
+  return '<section class="card receipt-group" data-receipt="' + esc(group.receiptId) + '">' +
+    '<button class="receipt-toggle" type="button" data-receipt-toggle="' + esc(group.receiptId) + '" aria-expanded="' + (open ? "true" : "false") + '" aria-controls="' + bodyId + '">' +
+    '<span class="receipt-chevron" aria-hidden="true">' + (open ? "▾" : "▸") + '</span>' +
+    '<span class="receipt-summary"><span class="line"><b>' + esc(group.store) + '</b><span class="receipt-total">' + receiptGroupAmountHtml(group) + '</span></span>' +
+    '<span class="muted receipt-meta">' + esc(group.dates.join("、")) + ' · ' + esc(group.payerText) + ' · ' + group.count + ' 項</span></span></button>' +
+    '<div class="receipt-items' + (open ? '' : ' hidden') + '" id="' + bodyId + '">' +
+    (open ? group.items.map(ledgerExpenseHtml).join("") +
+      '<button class="danger receipt-delete" type="button" data-del-receipt="' + esc(group.receiptId) + '">刪除整張收據</button>' : '') +
+    '</div></section>';
+}
+
+function ledgerHtml() {
+  var cards = state.summary.balances.map(function (balance, index) {
+    return '<div class="mini"><div style="color:' + COLORS[index % COLORS.length] + '">' + esc(balance.name) + "</div><b>" + esc(balance.owedText) + '</b><div class="muted">已付 ' + esc(balance.paidText) + "</div></div>";
+  }).join("");
+  var groups = {};
+  var order = [];
+  groupLedgerExpenses(state.expenses, state.receiptMerchants).forEach(function (entry) {
+    var date = entry.type === "receipt" ? entry.date : entry.expense.spentOn;
+    if (!groups[date]) { groups[date] = []; order.push(date); }
+    groups[date].push(entry);
+  });
+  var receiptIndex = 0;
+  var list = order.map(function (date) {
+    return "<h3>" + esc(date.slice(5).replace("-", "/")) + "</h3>" + groups[date].map(function (entry) {
+      return entry.type === "receipt" ? receiptGroupHtml(entry, receiptIndex++) : ledgerExpenseHtml(entry.expense);
     }).join("");
   }).join("");
   return '<div class="total"><div class="muted">這趟合計</div><b>' + esc(state.summary.totalText) + "</b></div>" +
@@ -1147,6 +1255,40 @@ function bind() {
     button.onclick = function () {
       if (!window.confirm("刪掉這一筆？它會從大家的結算拿掉。")) return;
       call("deleteExpense", [button.getAttribute("data-del")], null, button.getAttribute("data-del"));
+    };
+  });
+  document.querySelectorAll("[data-receipt-toggle]").forEach(function (button) {
+    button.onclick = function () {
+      if (submittingAction) return;
+      var id = button.getAttribute("data-receipt-toggle");
+      setReceiptOpen(id, !openReceipts[id]);
+      var y = window.scrollY;
+      render();
+      window.scrollTo(0, y);
+      document.querySelectorAll("[data-receipt-toggle]").forEach(function (other) {
+        if (other.getAttribute("data-receipt-toggle") === id) other.focus({ preventScroll: true });
+      });
+    };
+  });
+  document.querySelectorAll("[data-del-receipt]").forEach(function (button) {
+    button.onclick = function () {
+      if (busy || submittingAction) return;
+      var id = button.getAttribute("data-del-receipt");
+      var ids = state.expenses.filter(function (expense) { return ledgerReceiptId(expense) === id; }).map(function (expense) { return expense.id; });
+      if (!ids.length) return;
+      if (!window.confirm("確定刪除這張收據的 " + ids.length + " 個品項？")) return;
+      call("deleteReceiptExpenses", [{ receiptId: id, ids: ids }], function (result) {
+        var info = result && result.receiptDelete;
+        if (!info) return;
+        if (info.failed.length) {
+          errorText = "以下 " + info.failed.length + " 個品項沒有刪除：" + info.failed.map(function (f) {
+            return f.item + "（" + f.error + "）";
+          }).join("、");
+        } else {
+          setReceiptOpen(id, false);
+        }
+        window.scrollTo(0, 0);
+      }, id);
     };
   });
   var csv = document.getElementById("csv");

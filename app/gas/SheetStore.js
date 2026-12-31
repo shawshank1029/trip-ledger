@@ -345,6 +345,7 @@ function publicState_() {
   var summary = buildSummary(trip.members, expenses);
   var props = PropertiesService.getScriptProperties();
   return {
+    receiptMerchants: rows.some(function (row) { return row.receiptId.trim() !== ""; }) ? readReceiptMerchants_() : {},
     trip: {
       name: trip.name,
       startDate: trip.startDate,
@@ -386,6 +387,30 @@ function publicState_() {
   };
 }
 
+
+// v0.17：只讀取「收據明細」的店家，給明細頁的收據母項顯示；失敗時由前端改用備註。
+function readReceiptMerchants_() {
+  var merchants = {};
+  try {
+    var sheet = spreadsheet_().getSheetByName(TAB_RECEIPTS);
+    if (!sheet) return merchants;
+    var values = sheet.getDataRange().getValues();
+    if (values.length < 2) return merchants;
+    var index = headerIndex_(values[0]);
+    if (index["收據id"] == null || index["店家"] == null) return merchants;
+    for (var i = 1; i < values.length; i++) {
+      var id = String(values[i][index["收據id"]] || "").trim();
+      var raw = values[i][index["店家"]];
+      var merchant = String(raw == null ? "" : raw).trim();
+      if (id && merchant && !Object.prototype.hasOwnProperty.call(merchants, id)) {
+        Object.defineProperty(merchants, id, { value: merchant, enumerable: true, writable: true, configurable: true });
+      }
+    }
+  } catch (err) {
+    return {};
+  }
+  return merchants;
+}
 
 // ---------------------------------------------------------------------------
 // v0.16：App資料 與 工作表1 的連結（工作表1 Z 欄「App帳目id」）

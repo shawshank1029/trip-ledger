@@ -94,6 +94,73 @@ function deleteExpense(id) {
   });
 }
 
+// v0.17：刪除整張收據。每一項都沿用 deleteExpenseById_，同步清除「工作表1」。
+// input = { receiptId, ids }；ids 是使用者確認時看到的品項，不會刪到確認後才出現的其他帳目。
+function deleteReceiptExpenses(input) {
+  return withLock_(function () {
+    ensureSetup_();
+    input = input || {};
+    var receiptId = String(input.receiptId == null ? "" : input.receiptId).trim();
+    if (!receiptId) throw new Error("找不到這張收據");
+    var rows = readExpenseRows_();
+    var byId = Object.create(null);
+    rows.forEach(function (row) { byId[row.id] = row; });
+    var ids = [];
+    if (Array.isArray(input.ids)) {
+      input.ids.forEach(function (id) {
+        id = String(id || "");
+        if (id && ids.indexOf(id) === -1) ids.push(id);
+      });
+    } else {
+      rows.forEach(function (row) {
+        if (String(row.receiptId || "").trim() === receiptId) ids.push(row.id);
+      });
+    }
+    if (!ids.length) throw new Error("這張收據已經沒有品項");
+
+    var deleted = [], failed = [], syncFailed = [];
+    ids.forEach(function (id) {
+      var row = byId[id];
+      if (!row || String(row.receiptId || "").trim() !== receiptId) {
+        failed.push({ id: id, item: row ? row.item : id, error: row ? "這筆不屬於這張收據" : "找不到這筆帳" });
+        return;
+      }
+      try {
+        var warning = deleteExpenseById_(id);
+        deleted.push(id);
+        if (warning) syncFailed.push({ id: id, item: row.item, error: warning });
+      } catch (err) {
+        var message = err && err.message ? err.message : String(err);
+        var removed = false;
+        try { removed = !findExpenseRow_(id); } catch (ignored) {}
+        if (removed) {
+          deleted.push(id);
+          syncFailed.push({ id: id, item: row.item, error: legacySyncFail_("刪除", message) });
+        } else {
+          failed.push({ id: id, item: row.item, error: message });
+        }
+      }
+    });
+
+    // 確認之後別人才出現在同一張收據的品項不會被刪除，列出來讓使用者知道。
+    readExpenseRows_().forEach(function (row) {
+      if (String(row.receiptId || "").trim() === receiptId && ids.indexOf(row.id) === -1) {
+        failed.push({ id: row.id, item: row.item, error: "確認刪除後才出現的品項，未刪除" });
+      }
+    });
+
+    var warnings = [];
+    if (syncFailed.length) {
+      warnings.push("以下品項沒有同步到工作表1：" + syncFailed.map(function (f) {
+        return f.item + "（" + f.error + "）";
+      }).join("、"));
+    }
+    var result = pack_("已刪除這張收據的 " + deleted.length + " 個品項", warnings.join("；"));
+    result.receiptDelete = { deleted: deleted, failed: failed, syncFailed: syncFailed };
+    return result;
+  });
+}
+
 function extractReceipt(payload) {
   return withLock_(function () {
     ensureSetup_();

@@ -184,3 +184,21 @@
     letter-spacing: 0.02em;
   }
 </style>
+<style>
+  /* 明細頁：同一張收據收合成一個母項 */
+  .receipt-group { border: 1px solid var(--line); }
+  .receipt-toggle {
+    display: flex; align-items: flex-start; gap: 0.5rem;
+    width: 100%; padding: 0; border: 0; background: transparent;
+    color: var(--ink); text-align: left;
+  }
+  .receipt-chevron { flex: 0 0 1rem; line-height: 1.4; }
+  .receipt-summary { flex: 1; min-width: 0; display: block; overflow-wrap: anywhere; }
+  .receipt-total { text-align: right; }
+  .receipt-meta { display: block; margin-top: 0.3rem; }
+  .receipt-items { margin-left: 0.35rem; padding-left: 0.5rem; border-left: 2px solid var(--line); margin-top: 0.75rem; }
+  .receipt-items.hidden { display: none; }
+  .receipt-items > .card:first-child { margin-top: 0; }
+  .receipt-items .card { background: white; padding: 0.7rem; overflow-wrap: anywhere; }
+  .receipt-delete { width: 100%; }
+</style>
