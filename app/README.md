@@ -2,7 +2,7 @@
 
 這裡是旅帳記帳網頁 App 的 Google Apps Script 程式碼。repo 根目錄的其他檔案是「我的旅帳」列表網站（GitHub Pages），只負責把每一趟的 Apps Script 網頁嵌進頁面；真正記帳、結算的程式在這個 `app/` 資料夾。
 
-目前版本：**Beta v0.19**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.19」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
+目前版本：**Beta v0.20**（版號只寫在 `gas/App.html` 開頭的 `APP_VERSION`，每一頁底部會顯示「旅帳 Beta v0.20」）。版本紀錄見根目錄的 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 ## 檔案
 
@@ -40,6 +40,7 @@ node tests/sync_edit_delete.test.js
 node tests/receipt_groups.test.js
 node tests/rates_feedback.test.js
 node tests/currency.test.js
+node tests/currency_display.test.js
 ```
 
 ## 上線方式
@@ -106,3 +107,9 @@ node tests/currency.test.js
 - 日圓、韓元、越南盾、印尼盾的金額是整數；其他外幣可以到小數第 2 位。
 - 每日匯率會抓當地幣別的台銀現鈔賣出。非日圓旅程第一次抓匯率時，「匯率紀錄」會加上第 5 欄「幣別」；舊資料沒有這一欄，視為日圓。
 - 設定頁的「匯率」仍是抓不到每日匯率時的備用匯率。新旅程請填當地幣別的匯率，不要沿用日圓的 0.21。
+
+## 匯率顯示與指令說明（v0.20 起）
+
+- 非日圓旅程：頁首與表單顯示所選日期（頁首在其他頁面用今天）當天或之前最近一筆同幣別的每日匯率；沒有紀錄時顯示設定頁的備用匯率。日圓旅程維持原本顯示。
+- 尚未有外幣帳目時更改當地幣別，儲存後會自動抓取新幣別的匯率來更新備用匯率。抓不到時會提示填寫新幣別的匯率。
+- 指令範例與說明會使用當地幣別，例如韓元用「₩12000」或「12000韓元」，美元用「US$12.34」或「12.34美元」。原有的「¥3000」「3000日幣」仍代表這趟的當地幣別。

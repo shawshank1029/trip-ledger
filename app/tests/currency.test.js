@@ -243,7 +243,7 @@ test('混合台幣與外幣：結算加總正確，刪除與修改同步工作�
 });
 
 test('鎖定：有外幣帳後不能改當地幣別；只有台幣帳時可以改', () => {
-  const env = makeEnv();
+  const env = makeEnv({ net: { [SUMMARY]: fixture("summary.json") } });
   save(env, base({ item: 't', amount: 100, currency: 'TWD' }));
   setCurrency(env, 'KRW');
   assert.equal(env.call('getState()').state.trip.currency, 'KRW');
@@ -317,8 +317,8 @@ test('工作表1 D 欄標題改成「韓元」時，成員欄不會多出韓元�
 });
 
 test('JPY 預設與 v0.18 完全相同：同樣的帳，App資料、工作表1、結算一致', () => {
-  // v0.18 原始碼：優先用 V18_GAS_DIR，其次本機備份，最後從 git tag v0.18-beta 取出
-  let OLD = process.env.V18_GAS_DIR || '/workspace/trip-ledger-deploy/backup-v19/gas';
+  // v0.18 原始碼：優先用 V18_GAS_DIR，其次 tests/fixtures/v18，最後從 git tag v0.18-beta 取出
+  let OLD = process.env.V18_GAS_DIR || path.join(FIX, 'v18');
   if (!fs.existsSync(path.join(OLD, 'SheetStore.js'))) {
     const cp = require('child_process');
     const os = require('os');

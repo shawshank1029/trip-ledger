@@ -211,14 +211,72 @@ function resolveSplit(split, members) {
   };
 }
 
+// v0.20：非日圓旅程也接受該幣別的符號或名稱，例如 ₩12000、12.34美元。
+// 原本的 ¥、日幣仍代表當地幣別；日圓旅程完全沿用原本的解析。
+function tripCurrencyCommandExample_(trip) {
+  if (!trip || !trip.currency || trip.currency === "JPY" || typeof localCurrencyInfo !== "function") return null;
+  var info = localCurrencyInfo(trip.currency);
+  if (!info) return null;
+  var amount = info.decimals === 0 ? "12000" : "12.34";
+  return info.symbol + amount + "、" + amount + info.short;
+}
+
+function translateTripCurrencyCommand_(input, trip) {
+  if (!trip || !trip.currency || trip.currency === "JPY" || typeof localCurrencyInfo !== "function") return input;
+  var info = localCurrencyInfo(trip.currency);
+  if (!info) return input;
+  var text = normalizeCommand(input);
+  var noteIndex = text.lastIndexOf("備註:");
+  var head = noteIndex >= 0 ? text.slice(0, noteIndex) : text;
+  var tail = noteIndex >= 0 ? text.slice(noteIndex) : "";
+  var dateHead = head.match(/^記帳\s+\d{1,2}\/\d{1,2}\s+/);
+  if (!dateHead) return input;
+  var start = dateHead[0].length;
+  var rest = head.slice(start);
+  var lower = rest.toLowerCase();
+  var best = null;
+  function consider(index, length, amount) {
+    if (index >= 0 && (!best || index < best.index)) best = { index: index, length: length, amount: amount };
+  }
+  var symbol = info.symbol.toLowerCase();
+  var pos = lower.indexOf(symbol);
+  while (pos >= 0) {
+    var before = pos > 0 ? rest.charAt(pos - 1) : "";
+    var after = rest.slice(pos + symbol.length);
+    var m = after.match(/^\s*(\d[\d,]*(?:\.\d+)?)/);
+    if (m && !/[A-Za-z]/.test(before)) {
+      consider(pos, symbol.length + m[0].length, m[1]);
+      break;
+    }
+    pos = lower.indexOf(symbol, pos + 1);
+  }
+  var names = info.name === info.short ? [info.short] : [info.short, info.name];
+  names.forEach(function (name) {
+    var p = rest.indexOf(name);
+    if (p < 0) return;
+    var left = rest.slice(0, p).match(/(\d[\d,]*(?:\.\d+)?)\s*$/);
+    if (left) consider(left.index, rest.slice(0, p + name.length).length - left.index, left[1]);
+  });
+  if (!best) return input;
+  var original = AMOUNT_RE.exec(rest);
+  if (original && original.index <= best.index) return input;
+  return head.slice(0, start) + rest.slice(0, best.index) + "¥" + best.amount + rest.slice(best.index + best.length) + tail;
+}
+
 function interpretCommand(input, members, trip) {
   var parsed = parseCommandForMembers(
-    input,
+    translateTripCurrencyCommand_(input, trip),
     (members || []).map(function (member) {
       return member.name;
     }),
   );
-  if (!parsed.ok) return parsed;
+  if (!parsed.ok) {
+    var localExample = tripCurrencyCommandExample_(trip);
+    if (localExample && String(parsed.error || "").indexOf("找不到金額。") === 0) {
+      return { ok: false, error: "找不到金額。可用 " + localExample + "、NT$900、NT900 或 900台幣" };
+    }
+    return parsed;
+  }
   var date = inferDate(parsed.value.month, parsed.value.day, trip.startDate, trip.endDate);
   if (!date.ok) return date;
   var payer = null;
