@@ -1,6 +1,6 @@
 <script>
 // 版號只在這裡定義一次；上線新版本時更新這裡。
-var APP_VERSION = "Beta v0.18";
+var APP_VERSION = "Beta v0.19";
 var state = null;
 var tab = "entry";
 var mode = "receipt";
@@ -390,7 +390,7 @@ function render() {
   title.textContent = state.trip.name;
   range.textContent = state.trip.startDate.replace(/-/g, "/") + "–" + state.trip.endDate.slice(5).replace("-", "/");
   meta.innerHTML =
-    '<span class="chip">1 日圓 = NT$' + esc(state.trip.rateText) + "</span>" +
+    '<span class="chip">1 ' + esc(((state && state.trip && state.trip.currencyName) || "日圓")) + ' = NT$' + esc(state.trip.rateText) + "</span>" +
     '<span class="chip">' + state.members.length + " 人</span>" +
     '<span class="chip">' + esc(state.summary.totalText) + "</span>";
   banner.innerHTML =
@@ -428,7 +428,7 @@ function seg(id, label) {
 function commandHtml() {
   var box = preview && preview.ok
     ? '<div class="card"><b>' + esc(preview.category) + "</b><p>" + esc(preview.spentOn) + " · " + esc(preview.amountText) +
-      (preview.amountText.indexOf("¥") === 0 ? " → " + esc(preview.twdText) : "") + "</p><p>支付 " + esc(preview.payerName) +
+      (preview.amountText.indexOf("NT$") !== 0 ? " → " + esc(preview.twdText) : "") + "</p><p>支付 " + esc(preview.payerName) +
       "</p><p>分攤 " + esc((preview.names || []).join("、")) + " · 每人約 " + esc(preview.eachText) + "</p>" +
       (preview.note ? "<p>備註 " + esc(preview.note) + "</p>" : "") +
       (preview.inRange ? "" : '<p class="muted">這個日期不在行程期間，仍可儲存。</p>') + "</div>"
@@ -466,7 +466,7 @@ function formHtml() {
     '<label>項目</label><input id="item" value="' + esc(expense ? expense.item : "") + '" placeholder="上野～長野">' +
     '<label>類型</label><input id="category" value="' + esc(expense ? expense.category : "") + '" placeholder="新幹線、晚餐">' +
     '<label>金額</label><div class="row"><input id="amount" inputmode="decimal" value="' + esc(expense ? expense.amount : "") + '" placeholder="3000">' +
-    '<select id="currency"><option value="JPY"' + (!expense || expense.currency === "JPY" ? " selected" : "") + '>日幣</option><option value="TWD"' + (expense && expense.currency === "TWD" ? " selected" : "") + ">台幣</option></select></div>" +
+    '<select id="currency"><option value="' + esc(((state && state.trip && state.trip.currency) || "JPY")) + '"' + (!expense || expense.currency !== "TWD" ? " selected" : "") + '>' + esc(((state && state.trip && state.trip.currencyShort) || "日幣")) + '</option><option value="TWD"' + (expense && expense.currency === "TWD" ? " selected" : "") + ">台幣</option></select></div>" +
     '<p class="rate-line muted" id="rate-line" aria-live="polite"></p>' +
     '<label>誰付的</label><div class="chips" id="payer">' + people((expense ? [expense.payerName] : [state.members[0].name]), true) + "</div>" +
     '<label>分攤方式</label><div class="seg split-seg" id="split-mode">' +
@@ -492,7 +492,7 @@ function customAmountsOf(expense) {
 }
 
 function currencyUnitLabel(currency) {
-  return currency === "TWD" ? "台幣" : "日幣";
+  return currency === "TWD" ? "台幣" : ((state && state.trip && state.trip.currencyShort) || "日幣");
 }
 
 function customRowsHtml(selected, amounts) {
@@ -528,12 +528,12 @@ function minorOf(n) {
 function fmtAmount(minor, currency) {
   var n = minor / 100;
   var text = n.toLocaleString("zh-TW", { maximumFractionDigits: 2 });
-  return (currency === "TWD" ? "NT$" : "¥") + text;
+  return (currency === "TWD" ? "NT$" : ((state && state.trip && state.trip.currencySymbol) || "¥")) + text;
 }
 
 // Returns { ok, shares, text } for the custom split currently shown in the form.
 function customSplitCheck() {
-  var currency = document.getElementById("currency").value === "TWD" ? "TWD" : "JPY";
+  var currency = document.getElementById("currency").value === "TWD" ? "TWD" : (document.getElementById("currency").value || "JPY");
   var totalParsed = parseAmountInput(document.getElementById("amount").value);
   var totalMinor = totalParsed.ok ? minorOf(totalParsed.value) : 0;
   var inputs = customAmountInputs();
@@ -566,7 +566,7 @@ function updateCustomSplit() {
   if (!box) return;
   var custom = splitModeNow() === "custom";
   box.classList.toggle("hidden", !custom);
-  var currency = document.getElementById("currency").value === "TWD" ? "TWD" : "JPY";
+  var currency = document.getElementById("currency").value === "TWD" ? "TWD" : (document.getElementById("currency").value || "JPY");
   document.querySelectorAll("#custom-rows .custom-unit").forEach(function (el) { el.textContent = currencyUnitLabel(currency); });
   var status = document.getElementById("split-status");
   var button = document.getElementById("save-form");
@@ -609,21 +609,22 @@ function bindCustomAmountInputs() {
 function calcCustomRest(total, splitters, payerName, currency) {
   if (typeof total !== "number" || !isFinite(total) || total <= 0) return null;
   if (!splitters || !splitters.length) return null;
-  var factor = currency === "TWD" ? 100 : 1;
+  // 這一段會被測試單獨抽出執行，所以不呼叫其他函式。JPY、KRW、VND、IDR 用整數；其他幣別到小數第 2 位。
+  var factor = currency === "JPY" || currency === "KRW" || currency === "VND" || currency === "IDR" ? 1 : 100;
   var totalMinor = minorOf(total);
-  if (currency !== "TWD" && Math.abs(total - Math.round(total)) > 1e-8) return null;
-  var target = currency === "TWD" ? totalMinor : Math.round(total);
+  if (factor === 1 && Math.abs(total - Math.round(total)) > 1e-8) return null;
+  var target = factor === 1 ? Math.round(total) : totalMinor;
   var enteredMinor = 0;
   var invalid = false;
   var parts = splitters.map(function (person) {
     if (person.value == null) return 0;
     var value = person.value;
     if (typeof value !== "number" || !isFinite(value) || value < 0) { invalid = true; return 0; }
-    enteredMinor += minorOf(value);
-    return currency === "TWD" ? minorOf(value) : Math.round(value);
+    enteredMinor += factor === 1 ? Math.round(value) : minorOf(value);
+    return factor === 1 ? Math.round(value) : minorOf(value);
   });
   if (invalid) return null;
-  if (totalMinor === enteredMinor) return null;
+  if (target === enteredMinor) return null;
 
   var current = parts.reduce(function (sum, part) { return sum + part; }, 0);
   var diff = target - current;
@@ -684,7 +685,7 @@ function fillRestCustom() {
   });
   if (invalid) { updateCustomSplit(); return; }
   var payer = selectedPeople(document.getElementById("payer"))[0] || "";
-  var currency = document.getElementById("currency").value === "TWD" ? "TWD" : "JPY";
+  var currency = document.getElementById("currency").value === "TWD" ? "TWD" : (document.getElementById("currency").value || "JPY");
   var result = calcCustomRest(totalParsed.value, splitters, payer, currency);
   if (!result) return;
   ordered.forEach(function (input, i) { input.value = String(result[i]); });
@@ -762,7 +763,7 @@ function receiptHtml() {
   body += '<div class="card"><label>日期</label><input id="r-date" type="date" value="' + esc(extraction.date || todayLocalIso()) + '">' +
     '<label>店家</label><input id="r-merchant" value="' + esc(extraction.merchant || "") + '">' +
     '<label>類型</label><input id="r-category" value="餐飲">' +
-    '<label>總額</label><div class="row"><input id="r-total" value="' + esc(extraction.total || "") + '"><select id="r-currency"><option' + (extraction.currency !== "TWD" ? " selected" : "") + '>JPY</option><option' + (extraction.currency === "TWD" ? " selected" : "") + ">TWD</option></select></div>" +
+    '<label>總額</label><div class="row"><input id="r-total" value="' + esc(extraction.total || "") + '"><select id="r-currency"><option value="' + esc(((state && state.trip && state.trip.currency) || "JPY")) + '"' + (extraction.currency !== "TWD" ? " selected" : "") + '>' + esc(((state && state.trip && state.trip.currency) || "JPY")) + '</option><option value="TWD"' + (extraction.currency === "TWD" ? " selected" : "") + ">TWD</option></select></div>" +
     '<p class="rate-line muted" id="r-rate-line" aria-live="polite"></p>' +
     '<label>誰付的</label><div class="chips" id="payer">' + people([receipt.draft && receipt.draft.payer ? receipt.draft.payer : state.members[0].name], true) + "</div></div>";
   ensureReceiptCards();
@@ -792,7 +793,11 @@ function receiptHtml() {
 // Client copy of ReceiptMath.applyDiscountToggles / allocateByWeights (Apps Script .js files
 // are not loaded in the browser). Keep in sync with ReceiptMath.js.
 function clientMinorFactor(currency) {
-  return currency === "JPY" ? 1 : 100;
+  if (currency === "TWD") return 100;
+  // 不依賴其他函式，因為測試會單獨抽出這一段執行。
+  return currency === "USD" || currency === "EUR" || currency === "THB" || currency === "HKD" || currency === "CNY" ||
+    currency === "GBP" || currency === "AUD" || currency === "CAD" || currency === "NZD" || currency === "SGD" ||
+    currency === "CHF" || currency === "PHP" || currency === "MYR" ? 100 : 1;
 }
 
 function clientAllocateByWeights(total, weights) {
@@ -840,9 +845,9 @@ function applyDiscountToggles(entries, currency) {
 
 function receiptCurrency() {
   var select = document.getElementById("r-currency");
-  if (select) return select.value === "TWD" ? "TWD" : "JPY";
+  if (select) return select.value === "TWD" ? "TWD" : ((state && state.trip && state.trip.currency) || "JPY");
   var extraction = (receipt && receipt.extraction) || {};
-  return extraction.currency === "TWD" ? "TWD" : "JPY";
+  return extraction.currency === "TWD" ? "TWD" : ((state && state.trip && state.trip.currency) || "JPY");
 }
 
 function ensureReceiptCards() {
@@ -978,7 +983,7 @@ function ledgerExpenseHtml(expense) {
         "</div><div>" + esc(formatMoneyClient(expense)) + "</div></div><p>" + esc(expense.payerName) + "付 · " + esc(expense.memberNames.join("、")) + "</p>" +
         (expense.splitMode === "custom" ? '<p class="muted custom-note">自訂金額：' + esc((expense.customShares || []).map(function (share) { return share.name + " " + formatShareClient(share.amount, expense.currency); }).join("、")) + "</p>" : "") +
         (expense.note ? '<p class="muted">' + esc(expense.note) + "</p>" : "") +
-        (expense.currency === "JPY" && expense.rateText ? '<p class="muted entry-rate">匯率 ' + esc(expense.rateText) + (expense.ownRate ? "（當日台銀現鈔賣出）" : "（設定匯率）") + "</p>" : "") +
+        (expense.currency !== "TWD" && expense.rateText ? '<p class="muted entry-rate">匯率 ' + esc(expense.rateText) + (expense.ownRate ? "（當日台銀現鈔賣出）" : "（設定匯率）") + "</p>" : "") +
         '<button class="ghost" type="button" data-edit="' + esc(expense.id) + '">修改</button> <button class="danger" type="button" data-del="' + esc(expense.id) + '">刪除</button></article>';
 }
 
@@ -987,7 +992,7 @@ function receiptGroupAmountHtml(group) {
   if (totals.length === 1) return esc(formatMoneyClient(totals[0]));
   // 子項被改成不同幣別時，各幣別分開列，台幣合計只顯示一次。
   return esc(totals.map(function (t) {
-    return (t.currency === "JPY" ? "¥" : "NT$") + Number(t.amount).toLocaleString("zh-TW", { maximumFractionDigits: 2 });
+    return (t.currency !== "TWD" ? ((state && state.trip && state.trip.currencySymbol) || "¥") : "NT$") + Number(t.amount).toLocaleString("zh-TW", { maximumFractionDigits: 2 });
   }).join(" + ") + " → NT$" + Math.round(group.twdCents / 100).toLocaleString("zh-TW"));
 }
 
@@ -1049,7 +1054,8 @@ function settingsHtml() {
   }).join("");
   return '<label>行程名稱</label><input id="set-name" value="' + esc(state.trip.name) + '">' +
     '<div class="row"><div><label>開始</label><input id="set-start" type="date" value="' + esc(state.trip.startDate) + '"></div><div><label>結束</label><input id="set-end" type="date" value="' + esc(state.trip.endDate) + '"></div></div>' +
-    '<label>1 日圓 = 多少台幣</label><input id="set-rate" inputmode="decimal" value="' + esc(state.trip.rateText) + '">' +
+    '<label>當地幣別</label>' + currencySelectHtml() +
+    '<label>1 ' + esc(((state && state.trip && state.trip.currencyName) || "日圓")) + ' = 多少台幣</label><input id="set-rate" inputmode="decimal" value="' + esc(state.trip.rateText) + '">' +
     "<label>成員</label>" + members +
     '<div class="row"><input id="new-member" placeholder="新成員"><button class="ghost" id="add-member" type="button">加入</button></div>' +
     '<button class="primary" id="save-settings" type="button">儲存設定</button>' +
@@ -1062,13 +1068,13 @@ function settingsHtml() {
 }
 
 function formatMoneyClient(expense) {
-  if (expense.currency === "JPY") return "¥" + Number(expense.amount).toLocaleString("zh-TW") + " → NT$" + Math.round(expense.twdCents / 100).toLocaleString("zh-TW");
+  if (expense.currency !== "TWD") return ((state && state.trip && state.trip.currencySymbol) || "¥") + Number(expense.amount).toLocaleString("zh-TW", { maximumFractionDigits: 2 }) + " → NT$" + Math.round(expense.twdCents / 100).toLocaleString("zh-TW");
   return "NT$" + Math.round(expense.twdCents / 100).toLocaleString("zh-TW");
 }
 
 function formatShareClient(amount, currency) {
   var text = Number(amount).toLocaleString("zh-TW", { maximumFractionDigits: 2 });
-  return currency === "JPY" ? "¥" + text : "NT$" + text;
+  return currency !== "TWD" ? ((state && state.trip && state.trip.currencySymbol) || "¥") + text : "NT$" + text;
 }
 
 function findExpense(id) {
@@ -1257,7 +1263,7 @@ function bind() {
       spentOn: document.getElementById("r-date").value,
       merchant: document.getElementById("r-merchant").value,
       category: document.getElementById("r-category").value || "餐飲",
-      currency: document.getElementById("r-currency").value === "TWD" ? "TWD" : "JPY",
+      currency: document.getElementById("r-currency").value === "TWD" ? "TWD" : ((state && state.trip && state.trip.currency) || "JPY"),
       payerName: selectedPeople(document.getElementById("payer"))[0] || "",
       items: items,
     }], function () { receipt = null; tab = "ledger"; });
@@ -1324,6 +1330,7 @@ function bind() {
       startDate: document.getElementById("set-start").value,
       endDate: document.getElementById("set-end").value,
       rate: Number(document.getElementById("set-rate").value),
+      currency: document.getElementById("set-currency") ? document.getElementById("set-currency").value : undefined,
       members: Array.prototype.map.call(document.querySelectorAll(".member"), function (input) {
         return { from: input.getAttribute("data-from") || "", name: input.value };
       }),
@@ -1435,21 +1442,21 @@ function updateRateLines() {
   var line = document.getElementById("rate-line");
   if (line) {
     var expense = editingId ? findExpense(editingId) : null;
-    var currency = document.getElementById("currency").value === "TWD" ? "TWD" : "JPY";
+    var currency = document.getElementById("currency").value === "TWD" ? "TWD" : (document.getElementById("currency").value || "JPY");
     line.textContent = rateLineText(document.getElementById("spentOn").value, currency, expense);
   }
   var rline = document.getElementById("r-rate-line");
   if (rline) {
     var rc = document.getElementById("r-currency");
-    rline.textContent = rateLineText(document.getElementById("r-date").value, rc && rc.value === "TWD" ? "TWD" : "JPY", null);
+    rline.textContent = rateLineText(document.getElementById("r-date").value, rc && rc.value === "TWD" ? "TWD" : ((state && state.trip && state.trip.currency) || "JPY"), null);
   }
 }
 
 function rateSettingsHtml() {
   var latest = state.rates && state.rates.latest;
   return '<section class="card" id="rate-card"><b>每日匯率（台銀現鈔賣出）</b>' +
-    '<p class="muted">' + (latest ? "最近抓到的匯率：" + esc(latest.rateText) + "（" + esc(latest.date) + "）" : "還沒有抓到每日匯率，新的日幣帳會先用上面的設定匯率。") + "</p>" +
-    '<p class="muted">新記的日幣帳會用帳目日期當天（或之前最近一天）的台銀現鈔賣出匯率；之前記好的帳維持原本的設定匯率。每天約 10:00 自動更新。</p>' +
+    '<p class="muted">' + (latest ? "最近抓到的匯率：" + esc(latest.rateText) + "（" + esc(latest.date) + "）" : "還沒有抓到每日匯率，新的" + esc(((state && state.trip && state.trip.currencyShort) || "日幣")) + "帳會先用上面的設定匯率。") + "</p>" +
+    '<p class="muted">新記的' + esc(((state && state.trip && state.trip.currencyShort) || "日幣")) + '帳會用帳目日期當天（或之前最近一天）的台銀現鈔賣出匯率；之前記好的帳維持原本的設定匯率。每天約 10:00 自動更新。</p>' +
     '<button class="ghost" id="update-rate" type="button">立即更新匯率</button></section>';
 }
 
@@ -1511,5 +1518,26 @@ function bindRateAndFeedback() {
       notice = "";
     });
   };
+}
+
+// ---- v0.19：當地幣別 ----
+function localCode() { return (state && state.trip && state.trip.currency) || "JPY"; }
+function localName() { return (state && state.trip && state.trip.currencyName) || "日圓"; }
+function localShort() { return (state && state.trip && state.trip.currencyShort) || "日幣"; }
+function localSymbol() { return (state && state.trip && state.trip.currencySymbol) || "¥"; }
+function currencyInfoOf(code) {
+  var list = (state && state.currencyOptions) || [];
+  for (var i = 0; i < list.length; i++) if (list[i].code === code) return list[i];
+  return null;
+}
+function currencySelectHtml() {
+  var locked = Boolean(state.trip.currencyLocked);
+  var options = ((state && state.currencyOptions) || [{ code: "JPY", name: "日圓" }]).map(function (c) {
+    return '<option value="' + esc(c.code) + '"' + (c.code === ((state && state.trip && state.trip.currency) || "JPY") ? " selected" : "") + '>' + esc(c.name) + "（" + esc(c.code) + "）</option>";
+  }).join("");
+  return '<select id="set-currency"' + (locked ? " disabled" : "") + '>' + options + "</select>" +
+    '<p class="muted" id="currency-lock-note">' + (locked
+      ? "已經有" + esc(((state && state.trip && state.trip.currencyShort) || "日幣")) + "帳目，所以不能再更改當地幣別。當地幣別請在出發前、還沒有外幣帳目時選好。"
+      : "請在出發前選好。記下第一筆外幣帳之後就不能再更改。") + "</p>";
 }
 </script>

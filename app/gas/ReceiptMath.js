@@ -43,6 +43,8 @@ function lineTaxRate(line) {
 }
 
 function minorFactor(currency) {
+  // v0.19：JPY、KRW、VND、IDR 以整數計算；其他外幣與台幣以 0.01 計算。
+  if (typeof currencyMinorFactor === "function" && currency !== "TWD") return currencyMinorFactor(currency);
   return currency === "JPY" ? 1 : 100;
 }
 
@@ -118,7 +120,7 @@ function distributeReceipt(input) {
     }
     return { items: [], warnings: ["這張收據沒有讀到可入帳的品項"] };
   }
-  var tolerance = currency === "JPY" ? 1 : 100;
+  var tolerance = minorFactor(currency) === 1 ? 1 : 100;
   var already = Math.abs(itemSum - target) <= tolerance;
   var inclusive = discountSum > 0 && Math.abs(itemSum - discountSum - target) <= tolerance;
   var extrasFit = Math.abs(itemSum + taxSum - discountSum - target) <= tolerance;
@@ -333,6 +335,7 @@ function asVisionNumber_(value) {
 function normalizeVisionCurrency_(value) {
   var token = String(value || "").trim().toUpperCase();
   if (token === "JPY" || token === "¥" || token === "日幣" || token === "日圓") return "JPY";
+  if (typeof localCurrencyInfo === "function" && localCurrencyInfo(token)) return token;
   if (token === "TWD" || token === "NTD" || token === "NT$" || token === "台幣") return "TWD";
   return null;
 }

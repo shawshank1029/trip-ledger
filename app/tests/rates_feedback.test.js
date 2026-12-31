@@ -371,7 +371,7 @@ test('回饋：寫入集中試算表「回饋」分頁，欄位正確，公式�
   assert.equal(rows[1][2], '建議');
   assert.equal(rows[1][3], '\'=IMPORTXML("x")');
   assert.equal(rows[1][4], "'+小明");
-  assert.equal(rows[1][5], 'Beta v0.18');
+  assert.equal(rows[1][5], 'Beta v0.19');
   assert.equal(rows[1][6], '');
   assert.equal(rows[2][2], '其他');
   assert.equal(rows[2][3], "'@abc");
@@ -388,9 +388,9 @@ test('回饋：內容必填、最多 1000 字', () => {
   assert.equal(env.feedback['回饋'].data.length, 2);
 });
 
-test('版本：App.html 與 Code.js 都是 Beta v0.18；appsscript.json 有外部連線與觸發條件權限', () => {
-  assert.match(fs.readFileSync(path.join(GAS, 'App.html'), 'utf8'), /var APP_VERSION = "Beta v0.18";/);
-  assert.match(fs.readFileSync(path.join(GAS, 'Code.js'), 'utf8'), /var APP_VERSION = "Beta v0.18";/);
+test('版本：App.html 與 Code.js 都是 Beta v0.19；appsscript.json 有外部連線與觸發條件權限', () => {
+  assert.match(fs.readFileSync(path.join(GAS, 'App.html'), 'utf8'), /var APP_VERSION = "Beta v0.19";/);
+  assert.match(fs.readFileSync(path.join(GAS, 'Code.js'), 'utf8'), /var APP_VERSION = "Beta v0.19";/);
   const cfg = JSON.parse(fs.readFileSync(path.join(GAS, 'appsscript.json'), 'utf8'));
   assert.ok(cfg.oauthScopes.includes('https://www.googleapis.com/auth/script.external_request'));
   assert.ok(cfg.oauthScopes.includes('https://www.googleapis.com/auth/script.scriptapp'));
