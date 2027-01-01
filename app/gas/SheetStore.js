@@ -373,8 +373,16 @@ function publicState_() {
     return 0;
   });
   var summary = buildSummary(trip.members, expenses);
+  // v0.21：結算群組只影響最後的建議轉帳；沒有群組時和原本完全相同。
+  var settlementGroups = readSettlementGroups_(trip.members);
+  if (settlementGroups.length) summary.transfers = settle(groupBalances_(summary.balances, settlementGroups));
   var props = PropertiesService.getScriptProperties();
+  var confirmations = settlementConfirmations_(summary.transfers.map(function (t) {
+    return { fromName: t.fromName, toName: t.toName, amountCents: t.amountCents };
+  }), settlementGroups, trip.members);
   return {
+    settlementGroups: settlementGroups,
+    confirmations: confirmations,
     receiptMerchants: rows.some(function (row) { return row.receiptId.trim() !== ""; }) ? readReceiptMerchants_() : {},
     trip: {
       currency: trip.currency,
@@ -1338,6 +1346,7 @@ function saveSettings_(input) {
     sheet.getRange(row.sheetRow, index["支付者"] + 1).setValue(payer);
     sheet.getRange(row.sheetRow, index["分攤"] + 1).setValue(cell);
   });
+  renameGroups_(renamed, removed);
   writeSetting_("名稱", name);
   writeSetting_("開始", startDate);
   writeSetting_("結束", endDate);
@@ -1863,4 +1872,316 @@ function fetchBotCashSell_(currency) {
     errors.push("GitHub 備援：" + (err2 && err2.message ? err2.message : String(err2)));
   }
   throw new Error(errors.join("；"));
+}
+
+// ---------------------------------------------------------------------------
+// v0.21：結算群組與轉帳確認
+// ---------------------------------------------------------------------------
+
+var TAB_SETTLEMENTS = "結清紀錄";
+var SETTLEMENT_HEADERS = ["時間", "付款方", "收款方", "金額", "狀態", "操作人"];
+var GROUP_SETTING_KEY = "結算群組";
+
+function groupNameBad_(name) {
+  return /[:：、,，;；=＝|｜\n]/.test(name);
+}
+
+/** 讀「設定」的「結算群組」。格式：群組名=成員、成員;群組名2=成員、成員。沒有這一列時回傳 []。 */
+function readSettlementGroups_(members) {
+  var raw = String(settingsMap_()[GROUP_SETTING_KEY] || "").trim();
+  if (!raw) return [];
+  var names = members.map(function (m) { return m.name; });
+  var used = {};
+  var seenGroup = {};
+  var groups = [];
+  raw.split(/[;；]/).forEach(function (part) {
+    var eq = part.search(/[=＝]/);
+    if (eq < 0) return;
+    var name = part.slice(0, eq).trim();
+    var list = part.slice(eq + 1).split(/[、,，]/).map(function (s) { return s.trim(); }).filter(Boolean);
+    if (!name || seenGroup[name]) return;
+    var kept = [];
+    list.forEach(function (m) {
+      if (names.indexOf(m) === -1 || used[m] || kept.indexOf(m) !== -1) return;
+      kept.push(m);
+    });
+    if (kept.length < 2) return;
+    kept.forEach(function (m) { used[m] = true; });
+    seenGroup[name] = true;
+    groups.push({ name: name, members: kept });
+  });
+  return groups;
+}
+
+function groupsText_(groups) {
+  return groups.map(function (g) { return g.name + "=" + g.members.join("、"); }).join(";");
+}
+
+/** 成員改名或移除時，同步「結算群組」。 */
+function renameGroups_(renamed, removed) {
+  var map = settingsMap_();
+  if (!String(map[GROUP_SETTING_KEY] || "").trim()) return;
+  var keptFrom = {};
+  renamed.forEach(function (m) { if (m.from) keptFrom[m.from] = m.name; });
+  var groups = [];
+  String(map[GROUP_SETTING_KEY]).split(/[;；]/).forEach(function (part) {
+    var eq = part.search(/[=＝]/);
+    if (eq < 0) return;
+    var name = part.slice(0, eq).trim();
+    var list = part.slice(eq + 1).split(/[、,，]/).map(function (s) { return s.trim(); }).filter(Boolean)
+      .filter(function (m) { return removed.indexOf(m) === -1; })
+      .map(function (m) { return keptFrom[m] || m; });
+    if (name && list.length >= 2) groups.push({ name: name, members: list });
+  });
+  writeSetting_(GROUP_SETTING_KEY, groupsText_(groups));
+}
+
+function validateGroups_(input, memberNames) {
+  var list = Array.isArray(input) ? input : [];
+  var used = {};
+  var seen = {};
+  var out = [];
+  list.forEach(function (g) {
+    if (!g) return;
+    var name = String(g.name || "").trim();
+    var members = (Array.isArray(g.members) ? g.members : []).map(function (m) { return String(m || "").trim(); }).filter(Boolean);
+    if (!name && !members.length) return;
+    if (!name) throw new Error("請填群組名稱");
+    if (name.length > 20) throw new Error("群組名稱請在 20 字以內");
+    if (groupNameBad_(name)) throw new Error("群組名稱不能含有「=」「;」「、」「:」「,」");
+    if (seen[name]) throw new Error("群組名稱不能重複：" + name);
+    if (memberNames.indexOf(name) !== -1) throw new Error("群組名稱不能和成員名字相同：" + name);
+    seen[name] = true;
+    var uniq = [];
+    members.forEach(function (m) {
+      if (memberNames.indexOf(m) === -1) throw new Error("群組「" + name + "」裡有不存在的成員：" + m);
+      if (uniq.indexOf(m) !== -1) return;
+      if (used[m]) throw new Error(m + "已經在另一個群組裡，一位成員最多只能屬於一個群組");
+      used[m] = true;
+      uniq.push(m);
+    });
+    if (uniq.length < 2) throw new Error("群組「" + name + "」至少要有 2 位成員");
+    out.push({ name: name, members: uniq });
+  });
+  if (out.length > 20) throw new Error("群組最多 20 個");
+  return out;
+}
+
+function saveSettlementGroups(input) {
+  return withLock_(function () {
+    ensureSetup_();
+    var trip = tripFromSettings_();
+    var groups = validateGroups_(input && input.groups, trip.members.map(function (m) { return m.name; }));
+    writeSetting_(GROUP_SETTING_KEY, groupsText_(groups));
+    return pack_("已儲存結算群組");
+  });
+}
+
+/**
+ * 把每位成員的餘額合成結算單位：群組是一個單位（成員餘額相加），沒有群組的成員各自一個單位。
+ * 沒有群組時，回傳的單位和原本的成員餘額完全相同。
+ */
+function groupBalances_(balances, groups) {
+  if (!groups.length) return balances;
+  var groupOf = {};
+  groups.forEach(function (g, gi) { g.members.forEach(function (m) { groupOf[m] = gi; }); });
+  var parties = [];
+  var slot = {};
+  balances.forEach(function (b) {
+    var gi = groupOf[b.name];
+    if (gi == null) {
+      parties.push({ memberId: b.memberId, name: b.name, position: b.position, netCents: b.netCents });
+      return;
+    }
+    if (slot[gi] == null) {
+      slot[gi] = parties.length;
+      parties.push({ memberId: "group:" + groups[gi].name, name: groups[gi].name, position: b.position, netCents: 0, group: true });
+    }
+    parties[slot[gi]].netCents += b.netCents;
+  });
+  return parties;
+}
+
+function settlementSheet_(create) {
+  var ss = spreadsheet_();
+  var sheet = ss.getSheetByName(TAB_SETTLEMENTS);
+  if (!sheet && create) sheet = ensureSheet_(TAB_SETTLEMENTS, SETTLEMENT_HEADERS);
+  return sheet;
+}
+
+function readSettlementRecords_() {
+  var out = [];
+  try {
+    var sheet = settlementSheet_(false);
+    if (!sheet) return out;
+    var values = sheet.getDataRange().getValues();
+    for (var i = 1; i < values.length; i++) {
+      var row = values[i];
+      var status = String(row[4] || "").trim();
+      if (!status) continue;
+      out.push({
+        time: row[0] instanceof Date ? nowIsoFromDate_(row[0]) : String(row[0] || ""),
+        from: String(row[1] || "").replace(/^'/, ""),
+        to: String(row[2] || "").replace(/^'/, ""),
+        amountCents: Math.round((Number(row[3]) || 0) * 100),
+        status: status,
+        actor: String(row[5] || "").replace(/^'/, ""),
+        row: i + 1,
+      });
+    }
+  } catch (err) {
+    return [];
+  }
+  return out;
+}
+
+function nowIsoFromDate_(d) {
+  try { return Utilities.formatDate(d, FEEDBACK_TIME_ZONE, "yyyy-MM-dd'T'HH:mm:ssXXX"); } catch (err) { return d.toISOString(); }
+}
+
+function timeText_(iso) {
+  var m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  return m ? m[2] + "/" + m[3] + " " + m[4] + ":" + m[5] : String(iso || "");
+}
+
+/** 依紀錄順序算出每一對（付款方→收款方）目前的狀態。 */
+function settlementStates_(records) {
+  var map = {};
+  records.forEach(function (r) {
+    var key = r.from + "\u0001" + r.to;
+    var s = map[key] || (map[key] = { from: r.from, to: r.to, sent: null, received: null });
+    if (r.status === "已轉帳") { s.sent = r; s.received = null; }
+    else if (r.status === "已收到") { if (s.sent) s.received = r; }
+    else if (r.status === "取消已收到") { s.received = null; }
+    else if (r.status === "取消") { s.sent = null; s.received = null; }
+  });
+  return map;
+}
+
+function currentTransfers_() {
+  var state = publicState_();
+  return state.summary.transfers;
+}
+
+/** 給前端的轉帳確認狀態。 */
+function settlementConfirmations_(transfers, groups, members) {
+  var records = readSettlementRecords_();
+  var states = settlementStates_(records);
+  var groupNames = {};
+  groups.forEach(function (g) { groupNames[g.name] = g; });
+  var memberNames = members.map(function (m) { return m.name; });
+  var current = {};
+  var list = transfers.map(function (t) {
+    var key = t.fromName + "\u0001" + t.toName;
+    current[key] = true;
+    var s = states[key];
+    var info = {
+      fromName: t.fromName,
+      toName: t.toName,
+      amountCents: t.amountCents,
+      fromGroup: groupNames[t.fromName] ? groupNames[t.fromName].members.slice() : null,
+      toGroup: groupNames[t.toName] ? groupNames[t.toName].members.slice() : null,
+      status: "none",
+    };
+    if (s && s.sent) {
+      if (s.sent.amountCents !== t.amountCents) {
+        info.status = "changed";
+        info.recordedText = formatTwdFromCents(s.sent.amountCents);
+        // 差額用畫面上已四捨五入的整數相減，避免和「原本記錄／目前」兩個顯示金額差 1 元。
+        var diff = Math.round(t.amountCents / 100) - Math.round(s.sent.amountCents / 100);
+        info.diffText = diff === 0 ? "差額不到 NT$1" : (diff > 0 ? "多 " : "少 ") + "NT$" + String(Math.abs(diff)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      } else {
+        info.status = s.received ? "settled" : "sent";
+      }
+      info.sentBy = s.sent.actor;
+      info.sentAt = timeText_(s.sent.time);
+      if (s.received) { info.receivedBy = s.received.actor; info.receivedAt = timeText_(s.received.time); }
+    }
+    return info;
+  });
+  var stale = [];
+  Object.keys(states).forEach(function (key) {
+    var s = states[key];
+    if (!s.sent || current[key]) return;
+    var known = function (name) { return memberNames.indexOf(name) !== -1 || Boolean(groupNames[name]); };
+    stale.push({
+      fromName: s.from,
+      toName: s.to,
+      recordedText: formatTwdFromCents(s.sent.amountCents),
+      reason: known(s.from) && known(s.to) ? "這組轉帳目前已不需要" : "群組或成員已變更",
+      sentBy: s.sent.actor,
+      sentAt: timeText_(s.sent.time),
+    });
+  });
+  return { list: list, stale: stale };
+}
+
+function appendSettlementRecord_(from, to, amountCents, status, actor) {
+  var sheet = settlementSheet_(true);
+  sheet.appendRow([
+    nowIsoIn_(FEEDBACK_TIME_ZONE),
+    sanitizeFeedbackText_(from, 40),
+    sanitizeFeedbackText_(to, 40),
+    Math.round(amountCents) / 100,
+    status,
+    sanitizeFeedbackText_(actor, 40),
+  ]);
+}
+
+/**
+ * 轉帳確認。input = { action, from, to, actor }
+ * action：sent（我已轉帳）、unsent（取消已轉帳）、received（已收到）、unreceived（取消已收到）
+ */
+function confirmTransfer(input) {
+  return withLock_(function () {
+    ensureSetup_();
+    input = input || {};
+    var action = String(input.action || "");
+    var from = String(input.from || "").trim();
+    var to = String(input.to || "").trim();
+    var actor = String(input.actor || "").trim();
+    var state = publicState_();
+    var transfer = null;
+    state.confirmations.list.forEach(function (t) { if (t.fromName === from && t.toName === to) transfer = t; });
+    if (!transfer) throw new Error("找不到這筆轉帳，請重新整理後再試");
+    var groups = state.settlementGroups || [];
+    var members = state.members.map(function (m) { return m.name; });
+    function actorAllowed(party) {
+      var g = null;
+      groups.forEach(function (x) { if (x.name === party) g = x; });
+      if (g) return g.members.indexOf(actor) !== -1;
+      return actor === party;
+    }
+    var key = from + "\u0001" + to;
+    var s = settlementStates_(readSettlementRecords_())[key];
+    var active = s && s.sent && s.sent.amountCents === transfer.amountCents ? s : null;
+    if (action === "sent") {
+      if (active) throw new Error("這筆轉帳已經標記為已轉帳");
+      if (!actor) actor = from;
+      if (!actorAllowed(from)) throw new Error("請選擇付款方的成員");
+      appendSettlementRecord_(from, to, transfer.amountCents, "已轉帳", actor);
+      return pack_("已記錄轉帳");
+    }
+    if (action === "received") {
+      if (!active) throw new Error("請先勾選「我已轉帳」");
+      if (active.received) throw new Error("這筆轉帳已經結清");
+      if (!actor) actor = to;
+      if (!actorAllowed(to)) throw new Error("請選擇收款方的成員");
+      appendSettlementRecord_(from, to, transfer.amountCents, "已收到", actor);
+      return pack_("已結清");
+    }
+    if (action === "unreceived") {
+      if (!s || !s.sent || !s.received) throw new Error("這筆轉帳目前不是已結清");
+      if (!actor) actor = to;
+      appendSettlementRecord_(from, to, s.sent.amountCents, "取消已收到", actor);
+      return pack_("已取消結清");
+    }
+    if (action === "unsent") {
+      if (!s || !s.sent) throw new Error("這筆轉帳目前沒有確認紀錄");
+      if (!actor) actor = from;
+      appendSettlementRecord_(from, to, s.sent.amountCents, "取消", actor);
+      return pack_("已取消轉帳確認");
+    }
+    throw new Error("不支援的操作");
+  });
 }
