@@ -1,6 +1,6 @@
 <script>
 // 版號只在這裡定義一次；上線新版本時更新這裡。
-var APP_VERSION = "Beta v0.20";
+var APP_VERSION = "Beta v0.21";
 var state = null;
 var tab = "entry";
 var mode = "receipt";
@@ -16,7 +16,7 @@ var busy = false;
 var submittingAction = "";
 var submittingText = "";
 var submittingKey = "";
-var WRITE_CALLS = { confirmReceipt: true, addCommand: true, saveExpense: true, deleteExpense: true, deleteReceiptExpenses: true, saveSettings: true, updateDailyRate: true, submitFeedback: true };
+var WRITE_CALLS = { confirmReceipt: true, addCommand: true, saveExpense: true, deleteExpense: true, deleteReceiptExpenses: true, saveSettings: true, saveSettlementGroups: true, confirmTransfer: true, updateDailyRate: true, submitFeedback: true };
 var feedbackDraft = { type: "問題", content: "", name: "" };
 var feedbackThanks = "";
 var feedbackJustSent = false;
@@ -119,6 +119,8 @@ function call(name, args, done, key) {
   else if (name === "exportCsv") runner.exportCsv();
   else if (name === "updateDailyRate") runner.updateDailyRate();
   else if (name === "submitFeedback") runner.submitFeedback(args[0]);
+  else if (name === "saveSettlementGroups") runner.saveSettlementGroups(args[0]);
+  else if (name === "confirmTransfer") runner.confirmTransfer(args[0]);
 }
 
 function clearSubmitting() {
@@ -1040,13 +1042,9 @@ function settleHtml() {
     var tone = balance.direction === "receive" ? "amt-recv" : balance.direction === "pay" ? "amt-owe" : "amt-even";
     return '<article class="card"><div class="line"><b>' + esc(balance.name) + '</b><span class="' + tone + '">' + esc(label) + "</span></div><p class=\"muted\">已付 " + esc(balance.paidText) + " · 應付 " + esc(balance.owedText) + "</p></article>";
   }).join("");
-  var transfers = state.summary.transfers.length
-    ? state.summary.transfers.map(function (transfer) {
-        return "<li>" + esc(transfer.fromName) + " 付給 " + esc(transfer.toName) + " <b>" + esc(transfer.text) + "</b></li>";
-      }).join("")
-    : "<li>目前已經平衡，不用再轉帳。</li>";
+  var transfers = groupedTransfersHtml();
   return "<h2>誰該付給誰</h2><p class=\"muted\">已付減掉自己該分攤的。正數是別人要補給他。</p>" + rows +
-    '<section class="card"><b>建議轉帳</b><ol>' + transfers + "</ol></section>" +
+    '<section class="card"><b>建議轉帳</b><ol>' + transfers + "</ol></section>" + staleHtml() +
     '<button class="primary" id="csv" type="button">匯出 CSV</button>';
 }
 
@@ -1062,6 +1060,7 @@ function settingsHtml() {
     "<label>成員</label>" + members +
     '<div class="row"><input id="new-member" placeholder="新成員"><button class="ghost" id="add-member" type="button">加入</button></div>' +
     '<button class="primary" id="save-settings" type="button">儲存設定</button>' +
+    groupsSettingsHtml() +
     rateSettingsHtml() +
     feedbackHtml() +
     '<section class="card"><b>分享連結</b><p style="word-break:break-all">' + esc(WEB_APP_URL || "部署成網頁應用程式後，這裡會出現 /exec 網址") + "</p>" +
@@ -1359,6 +1358,7 @@ function bind() {
   var copy = document.getElementById("copy");
   if (copy) copy.onclick = copyLink;
   bindRateAndFeedback();
+  bindSettlementUi();
 }
 
 function copyLink() {
@@ -1424,6 +1424,176 @@ function compress(file) {
     image.onerror = reject;
     image.src = URL.createObjectURL(file);
   });
+}
+
+// ---- v0.21：結算群組與轉帳確認 ----
+var expandedGroups = {};
+var groupDraft = null;
+var transferActorChoice = {};
+
+function groupByName(name) {
+  var groups = (state && state.settlementGroups) || [];
+  for (var i = 0; i < groups.length; i++) if (groups[i].name === name) return groups[i];
+  return null;
+}
+
+function memberNetHtml(name) {
+  var b = null;
+  state.summary.balances.forEach(function (x) { if (x.name === name) b = x; });
+  if (!b) return "";
+  var label = b.direction === "receive" ? "應收 " + b.netText : b.direction === "pay" ? "應付 " + b.netText : "兩平";
+  return '<div class="group-member"><span>' + esc(name) + '</span><span>' + esc(label) + "</span></div>";
+}
+
+function partyHtml(name) {
+  var g = groupByName(name);
+  if (!g) return esc(name);
+  var open = Boolean(expandedGroups[name]);
+  return '<button type="button" class="group-toggle" data-group="' + esc(name) + '" aria-expanded="' + (open ? "true" : "false") + '">' +
+    esc(name) + (open ? " ▾" : " ▸") + "</button>";
+}
+
+function groupDetailHtml(name) {
+  var g = groupByName(name);
+  if (!g || !expandedGroups[name]) return "";
+  return '<div class="group-detail"><b>' + esc(name) + "的成員</b>" + g.members.map(memberNetHtml).join("") + "</div>";
+}
+
+function actorSelectHtml(key, members, fallback) {
+  if (!members) return "";
+  var chosen = transferActorChoice[key] || fallback || members[0];
+  return '<select class="actor-select" data-actor="' + esc(key) + '">' + members.map(function (m) {
+    return '<option value="' + esc(m) + '"' + (m === chosen ? " selected" : "") + ">" + esc(m) + "</option>";
+  }).join("") + "</select>";
+}
+
+function transferItemHtml(info, index) {
+  var key = info.fromName + "\u0001" + info.toName;
+  var head = '<div class="transfer-line"><span>' + partyHtml(info.fromName) + (groupByName(info.fromName) || groupByName(info.toName) ? " → " : " 付給 ") + partyHtml(info.toName) +
+    "</span><b>" + esc(formatTwdFromCentsClient(info.amountCents)) + "</b></div>";
+  var details = groupDetailHtml(info.fromName) + (info.toName !== info.fromName ? groupDetailHtml(info.toName) : "");
+  var body = "";
+  if (info.status === "none") {
+    body = '<label class="confirm-check"><input type="checkbox" data-transfer-action="sent" data-index="' + index + '"> 我已轉帳</label>' +
+      actorSelectHtml("from:" + key, info.fromGroup, info.fromGroup && info.fromGroup[0]);
+  } else if (info.status === "sent") {
+    body = '<p class="confirm-ok">✓ 已轉帳 · ' + esc(info.sentBy) + " · " + esc(info.sentAt) + "</p>" +
+      '<div class="confirm-actions"><button type="button" class="ghost small-btn" data-transfer-action="received" data-index="' + index + '">已收到</button>' +
+      actorSelectHtml("to:" + key, info.toGroup, info.toGroup && info.toGroup[0]) +
+      '<button type="button" class="ghost small-btn" data-transfer-action="unsent" data-index="' + index + '">取消</button></div>';
+  } else if (info.status === "settled") {
+    body = '<p class="confirm-ok">✓ 已轉帳 · ' + esc(info.sentBy) + " · " + esc(info.sentAt) + "</p>" +
+      '<p class="confirm-ok">✓ 已結清 · ' + esc(info.receivedBy) + " · " + esc(info.receivedAt) + "</p>" +
+      '<div class="confirm-actions"><button type="button" class="ghost small-btn" data-transfer-action="unreceived" data-index="' + index + '">取消已收到</button></div>';
+  } else if (info.status === "changed") {
+    body = '<p class="confirm-warn">金額已變動：原本記錄 ' + esc(info.recordedText) + "，目前 " + esc(formatTwdFromCentsClient(info.amountCents)) +
+      "（" + esc(info.diffText) + "）</p>" +
+      '<div class="confirm-actions"><label class="confirm-check"><input type="checkbox" data-transfer-action="sent" data-index="' + index + '"> 我已轉帳</label>' +
+      actorSelectHtml("from:" + key, info.fromGroup, info.fromGroup && info.fromGroup[0]) +
+      '<button type="button" class="ghost small-btn" data-transfer-action="unsent" data-index="' + index + '">清除舊紀錄</button></div>';
+  }
+  return '<li class="transfer-item" data-status="' + esc(info.status) + '">' + head + details + body + "</li>";
+}
+
+function formatTwdFromCentsClient(cents) {
+  var n = Math.round(Math.abs(Number(cents) || 0) / 100);
+  return "NT$" + String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+function staleHtml() {
+  var stale = (state.confirmations && state.confirmations.stale) || [];
+  if (!stale.length) return "";
+  return '<section class="card" id="stale-confirmations"><b>已失效的轉帳確認</b><ul>' + stale.map(function (s) {
+    return "<li>" + esc(s.fromName) + " → " + esc(s.toName) + " " + esc(s.recordedText) + "：已失效（" + esc(s.reason) + "）</li>";
+  }).join("") + "</ul></section>";
+}
+
+function groupedTransfersHtml() {
+  var list = (state.confirmations && state.confirmations.list) || [];
+  if (!state.summary.transfers.length) return "<li>目前已經平衡，不用再轉帳。</li>";
+  return list.map(transferItemHtml).join("");
+}
+
+function groupsSettingsHtml() {
+  var groups = groupDraft || ((state.settlementGroups || []).map(function (g) { return { name: g.name, members: g.members.slice() }; }));
+  var html = groups.map(function (g, gi) {
+    var checks = state.members.map(function (m) {
+      var on = g.members.indexOf(m.name) !== -1;
+      return '<label class="group-pick"><input type="checkbox" data-group-member="' + gi + '" value="' + esc(m.name) + '"' + (on ? " checked" : "") + "> " + esc(m.name) + "</label>";
+    }).join("");
+    return '<div class="group-edit" data-group-index="' + gi + '"><div class="row"><input class="group-name" data-group-name="' + gi + '" value="' + esc(g.name) + '" placeholder="群組名稱，例如莊家">' +
+      '<button type="button" class="ghost small-btn" data-group-delete="' + gi + '">刪除</button></div><div class="group-picks">' + checks + "</div></div>";
+  }).join("");
+  return '<section class="card" id="groups-card"><b>結算群組</b>' +
+    '<p class="muted">把一起結算的成員放在同一組，例如「莊家」。一位成員最多屬於一個群組；沒有群組的成員各自結算。群組只影響最後的建議轉帳。</p>' +
+    html +
+    '<div class="row"><button type="button" class="ghost" id="add-group">新增群組</button><button type="button" class="primary" id="save-groups">儲存群組</button></div></section>';
+}
+
+function readGroupDraftFromDom() {
+  var cards = document.querySelectorAll("#groups-card .group-edit");
+  var out = [];
+  Array.prototype.forEach.call(cards, function (card) {
+    var nameInput = card.querySelector(".group-name");
+    var members = [];
+    Array.prototype.forEach.call(card.querySelectorAll("[data-group-member]"), function (box) {
+      if (box.checked) members.push(box.value);
+    });
+    out.push({ name: nameInput ? nameInput.value : "", members: members });
+  });
+  return out;
+}
+
+function bindSettlementUi() {
+  document.querySelectorAll(".group-toggle").forEach(function (btn) {
+    btn.onclick = function () {
+      var name = btn.getAttribute("data-group");
+      expandedGroups[name] = !expandedGroups[name];
+      render();
+    };
+  });
+  document.querySelectorAll("[data-transfer-action]").forEach(function (el) {
+    var handler = function () {
+      var index = Number(el.getAttribute("data-index"));
+      var info = state.confirmations.list[index];
+      if (!info) return;
+      var action = el.getAttribute("data-transfer-action");
+      var key = info.fromName + "\u0001" + info.toName;
+      var actor = "";
+      if (action === "sent") {
+        var sel = document.querySelector('[data-actor="from:' + key.replace(/"/g, "") + '"]');
+        actor = sel ? sel.value : info.fromName;
+        if (el.type === "checkbox" && !el.checked) return;
+      } else if (action === "received") {
+        var sel2 = document.querySelector('[data-actor="to:' + key.replace(/"/g, "") + '"]');
+        actor = sel2 ? sel2.value : info.toName;
+      }
+      call("confirmTransfer", [{ action: action, from: info.fromName, to: info.toName, actor: actor }]);
+    };
+    if (el.type === "checkbox") el.onchange = handler;
+    else el.onclick = handler;
+  });
+  document.querySelectorAll(".actor-select").forEach(function (sel) {
+    sel.onchange = function () { transferActorChoice[sel.getAttribute("data-actor")] = sel.value; };
+  });
+  var add = document.getElementById("add-group");
+  if (add) add.onclick = function () {
+    groupDraft = readGroupDraftFromDom();
+    groupDraft.push({ name: "", members: [] });
+    render();
+  };
+  document.querySelectorAll("[data-group-delete]").forEach(function (btn) {
+    btn.onclick = function () {
+      groupDraft = readGroupDraftFromDom();
+      groupDraft.splice(Number(btn.getAttribute("data-group-delete")), 1);
+      render();
+    };
+  });
+  var save = document.getElementById("save-groups");
+  if (save) save.onclick = function () {
+    var groups = readGroupDraftFromDom();
+    call("saveSettlementGroups", [{ groups: groups }], function () { groupDraft = null; });
+  };
 }
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { setupPullToRefresh(); boot(); });
@@ -1607,4 +1777,5 @@ function currencyChangeBlankRate() {
   var input = document.getElementById("set-rate");
   return Boolean(select && input && select.value !== localCode() && String(input.value).trim() === "");
 }
+
 </script>

@@ -1,5 +1,5 @@
 // v0.18：伺服器端版號（意見回饋會記錄）。要和 App.html 的 APP_VERSION 一致。
-var APP_VERSION = "Beta v0.20";
+var APP_VERSION = "Beta v0.21";
 
 /** Web app entry points. The browser calls these with google.script.run. */
 
